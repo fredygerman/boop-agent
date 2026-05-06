@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useSocket } from "./lib/useSocket.js";
-import MemoryGraphView from "./components/MemoryGraphView.js";
 import { ConnectionsPanel } from "./components/ConnectionsPanel.js";
 import { RemindersApprovalsPanel } from "./components/dashboard/reminders-approvals-panel.js";
-import { FinanceReportsPanel } from "./components/dashboard/finance-reports-panel.js";
+const FinanceReportsPanel = lazy(() =>
+  import("./components/dashboard/finance-reports-panel.js").then((module) => ({ default: module.FinanceReportsPanel })),
+);
+const MemoryGraphView = lazy(() => import("./components/MemoryGraphView.js"));
 
 type Tab =
   | "overview"
@@ -140,9 +142,13 @@ export function App() {
           </div>
         </div>}
 
-        {tab === "reports" && <FinanceReportsPanel isDark={isDark} invoices={invoices} />}
+        {tab === "reports" && (
+          <Suspense fallback={<div className="opacity-70 text-sm">Loading reports…</div>}>
+            <FinanceReportsPanel isDark={isDark} invoices={invoices} />
+          </Suspense>
+        )}
 
-        {tab === "reminders" && <RemindersApprovalsPanel isDark={isDark} />}
+        {tab === "reminders" && <RemindersApprovalsPanel isDark={isDark} invoices={invoices} />}
 
         {tab === "automations" && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4"><section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h2 className="font-medium mb-2">Create Automation</h2><div className="space-y-2"><input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Name" value={newAuto.name} onChange={(e) => setNewAuto((s) => ({ ...s, name: e.target.value }))} /><textarea className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Task" value={newAuto.task} onChange={(e) => setNewAuto((s) => ({ ...s, task: e.target.value }))} /><input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Cron (m h dom mon dow)" value={newAuto.schedule} onChange={(e) => setNewAuto((s) => ({ ...s, schedule: e.target.value }))} /><input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Timezone" value={newAuto.timezone} onChange={(e) => setNewAuto((s) => ({ ...s, timezone: e.target.value }))} /><button className="px-3 py-1 border rounded" onClick={createAutomation}>Create</button></div></section><section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h2 className="font-medium mb-2">Automations</h2><div className="space-y-2 max-h-[360px] overflow-auto">{automations.map((a) => <div key={a.id} className={isDark ? "border border-slate-700 rounded p-2 text-sm" : "border border-slate-300 rounded p-2 text-sm"}><div className="font-medium">{a.name}</div><div className="text-xs opacity-80">{a.schedule} · {a.timezone}</div><div className="text-xs">{a.task}</div><div className="mt-2 flex gap-2"><button className="px-2 py-1 border rounded text-xs" onClick={() => patchAutomation(a.id, { enabled: !a.enabled })}>{a.enabled ? "Disable" : "Enable"}</button><button className="px-2 py-1 border rounded text-xs" onClick={() => removeAutomation(a.id)}>Delete</button></div></div>)}</div><h3 className="font-medium mt-4 mb-2">Recent Runs</h3><div className="space-y-2 max-h-[220px] overflow-auto">{runs.slice(0, 20).map((r) => <div key={r.id} className={isDark ? "text-xs border-b border-slate-800 pb-2" : "text-xs border-b border-slate-200 pb-2"}>{r.status} · {r.automationId} · {r.startedAt}</div>)}</div></section></div>}
 
@@ -150,7 +156,7 @@ export function App() {
 
         {tab === "settings" && <section className={isDark ? "border border-slate-800 rounded p-3 max-w-2xl" : "border border-slate-200 rounded p-3 max-w-2xl"}><h2 className="font-medium mb-3">Settings</h2><div className="space-y-2"><label className="text-sm block">Model<input className="w-full border rounded px-2 py-1 bg-transparent" value={settings.model ?? ""} onChange={(e) => setSettings((s: any) => ({ ...s, model: e.target.value }))} /></label><label className="text-sm block">Timezone<input className="w-full border rounded px-2 py-1 bg-transparent" value={settings.timezone ?? ""} onChange={(e) => setSettings((s: any) => ({ ...s, timezone: e.target.value }))} /></label><label className="text-sm flex items-center gap-2"><input type="checkbox" checked={settings.toggles?.automationsEnabled !== false} onChange={(e) => setSettings((s: any) => ({ ...s, toggles: { ...s.toggles, automationsEnabled: e.target.checked } }))} />Automations enabled</label><label className="text-sm flex items-center gap-2"><input type="checkbox" checked={settings.toggles?.memoryWriteEnabled !== false} onChange={(e) => setSettings((s: any) => ({ ...s, toggles: { ...s.toggles, memoryWriteEnabled: e.target.checked } }))} />Memory writes enabled</label><button className="px-3 py-1 border rounded" onClick={saveSettings}>Save Settings</button></div></section>}
 
-        {tab === "memory" && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4"><section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h2 className="font-medium mb-3">Memory Records</h2><div className="space-y-2 max-h-[520px] overflow-auto">{memoryRows.map((m) => <div key={m.id ?? m.memoryId} className={isDark ? "text-sm border-b border-slate-800 pb-2" : "text-sm border-b border-slate-200 pb-2"}><div className="text-xs opacity-70">{m.segment} / {m.tier}</div><div>{m.content}</div></div>)}</div></section><section className={isDark ? "border border-slate-800 rounded p-3 h-[560px]" : "border border-slate-200 rounded p-3 h-[560px]"}><h2 className="font-medium mb-3">Memory Graph</h2><MemoryGraphView records={memoryRows} isDark={isDark} /></section></div>}
+        {tab === "memory" && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4"><section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h2 className="font-medium mb-3">Memory Records</h2><div className="space-y-2 max-h-[520px] overflow-auto">{memoryRows.map((m) => <div key={m.id ?? m.memoryId} className={isDark ? "text-sm border-b border-slate-800 pb-2" : "text-sm border-b border-slate-200 pb-2"}><div className="text-xs opacity-70">{m.segment} / {m.tier}</div><div>{m.content}</div></div>)}</div></section><section className={isDark ? "border border-slate-800 rounded p-3 h-[560px]" : "border border-slate-200 rounded p-3 h-[560px]"}><h2 className="font-medium mb-3">Memory Graph</h2><Suspense fallback={<div className="opacity-70 text-sm">Loading memory graph…</div>}><MemoryGraphView records={memoryRows} isDark={isDark} /></Suspense></section></div>}
 
         {tab === "connections" && <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><ConnectionsPanel isDark={isDark} /></section>}
       </main>

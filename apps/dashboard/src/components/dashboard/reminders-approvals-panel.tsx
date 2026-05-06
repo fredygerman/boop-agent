@@ -27,9 +27,11 @@ type Approval = {
   createdAt: string;
 };
 
+type InvoiceLite = { id: string; number: string; status: string };
+
 const emptyMeta: TableMeta = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
 
-export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
+export function RemindersApprovalsPanel({ isDark, invoices }: { isDark: boolean; invoices: InvoiceLite[] }) {
   const [query, setQuery] = useQueryStates(
     {
       page: parseAsInteger.withDefault(1),
@@ -38,14 +40,33 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
       approvalStatus: parseAsString.withDefault(""),
       consumed: parseAsString.withDefault(""),
       search: parseAsString.withDefault(""),
+      remindersSortBy: parseAsString.withDefault("createdAt"),
+      remindersOrder: parseAsString.withDefault("desc"),
+      approvalsSortBy: parseAsString.withDefault("createdAt"),
+      approvalsOrder: parseAsString.withDefault("desc"),
     },
     { history: "push" },
   );
 
+  const [searchInput, setSearchInput] = useState(query.search);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [remMeta, setRemMeta] = useState<TableMeta>(emptyMeta);
   const [appMeta, setAppMeta] = useState<TableMeta>(emptyMeta);
+  const [scheduleForm, setScheduleForm] = useState({ invoiceId: "", cadence: "0 9 * * *", timezone: "UTC", requireApproval: true });
+
+  useEffect(() => {
+    setSearchInput(query.search);
+  }, [query.search]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (searchInput !== query.search) {
+        void setQuery({ search: searchInput, page: 1 });
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchInput, query.search]);
 
   async function load() {
     const params = new URLSearchParams();
@@ -55,17 +76,23 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
     if (query.approvalStatus) params.set("approvalStatus", query.approvalStatus);
     if (query.consumed) params.set("consumed", query.consumed);
     if (query.search) params.set("search", query.search);
+    params.set("remindersSortBy", query.remindersSortBy);
+    params.set("remindersOrder", query.remindersOrder);
+    params.set("approvalsSortBy", query.approvalsSortBy);
+    params.set("approvalsOrder", query.approvalsOrder);
+
     const res = await fetch(`/api/payments/reminders?${params.toString()}`);
     const payload = await res.json();
-    setReminders(payload.reminders?.data ?? []);
-    setApprovals(payload.approvals?.data ?? []);
-    setRemMeta(payload.reminders?.meta ?? emptyMeta);
-    setAppMeta(payload.approvals?.meta ?? emptyMeta);
+    const body = payload.data ?? payload;
+    setReminders(body.reminders?.data ?? []);
+    setApprovals(body.approvals?.data ?? []);
+    setRemMeta(body.reminders?.meta ?? emptyMeta);
+    setAppMeta(body.approvals?.meta ?? emptyMeta);
   }
 
   useEffect(() => {
     void load();
-  }, [query.page, query.pageSize, query.status, query.approvalStatus, query.consumed, query.search]);
+  }, [query.page, query.pageSize, query.status, query.approvalStatus, query.consumed, query.search, query.remindersSortBy, query.remindersOrder, query.approvalsSortBy, query.approvalsOrder]);
 
   async function resolveApproval(id: string, approved: boolean) {
     await fetch(`/api/approvals/${id}/${approved ? "approve" : "reject"}`, {
@@ -76,29 +103,37 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
     await load();
   }
 
+  async function scheduleReminder() {
+    if (!scheduleForm.invoiceId) return;
+    await fetch(`/api/invoices/${scheduleForm.invoiceId}/schedule-reminders`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cadence: scheduleForm.cadence, timezone: scheduleForm.timezone, requireApproval: scheduleForm.requireApproval }),
+    });
+    await load();
+  }
+
   const reminderColumns = useMemo<ColumnDef<Reminder>[]>(() => [
-    { header: "Status", cell: ({ row }) => row.original.status },
-    { header: "Type", cell: ({ row }) => row.original.reminderType },
-    { header: "Invoice", cell: ({ row }) => row.original.invoiceId },
-    { header: "Channel", cell: ({ row }) => row.original.channel },
+    { header: "Status", meta: { sortKey: "status" }, cell: ({ row }) => row.original.status },
+    { header: "Type", meta: { sortKey: "reminderType" }, cell: ({ row }) => row.original.reminderType },
+    { header: "Invoice", meta: { sortKey: "invoiceId" }, cell: ({ row }) => row.original.invoiceId },
+    { header: "Channel", meta: { sortKey: "channel" }, cell: ({ row }) => row.original.channel },
     {
       header: "Delivery",
       cell: ({ row }) => row.original.providerStatus || row.original.lastError || "pending",
     },
-    { header: "Created", cell: ({ row }) => new Date(row.original.createdAt).toLocaleString() },
+    { header: "Created", meta: { sortKey: "createdAt" }, cell: ({ row }) => new Date(row.original.createdAt).toLocaleString() },
   ], []);
 
   const approvalColumns = useMemo<ColumnDef<Approval>[]>(() => [
-    { header: "Action", cell: ({ row }) => row.original.actionType },
-    { header: "Resource", cell: ({ row }) => row.original.resourceId },
-    { header: "Status", cell: ({ row }) => row.original.status },
-    { header: "Approved By", cell: ({ row }) => row.original.approvedBy || "-" },
+    { header: "Action", meta: { sortKey: "actionType" }, cell: ({ row }) => row.original.actionType },
+    { header: "Resource", meta: { sortKey: "resourceId" }, cell: ({ row }) => row.original.resourceId },
+    { header: "Status", meta: { sortKey: "status" }, cell: ({ row }) => row.original.status },
+    { header: "Approved By", meta: { sortKey: "approvedBy" }, cell: ({ row }) => row.original.approvedBy || "-" },
     {
       header: "Consumed",
-      cell: ({ row }) =>
-        row.original.consumedAt
-          ? `Yes (${row.original.consumedBy || "worker"})`
-          : "No",
+      meta: { sortKey: "consumedAt" },
+      cell: ({ row }) => row.original.consumedAt ? `Yes (${row.original.consumedBy || "worker"})` : "No",
     },
     {
       header: "Actions",
@@ -108,19 +143,28 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
             <button className="px-2 py-0.5 border rounded text-xs" onClick={() => void resolveApproval(row.original.id, true)}>Approve</button>
             <button className="px-2 py-0.5 border rounded text-xs" onClick={() => void resolveApproval(row.original.id, false)}>Reject</button>
           </div>
-        ) : (
-          <span className="text-xs opacity-70">Resolved</span>
-        ),
+        ) : <span className="text-xs opacity-70">Resolved</span>,
     },
   ], []);
 
   return (
     <div className="grid grid-cols-1 gap-4">
       <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
+        <h3 className="font-medium mb-2">Schedule Reminder</h3>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-2 mb-4">
+          <select className="border rounded px-2 py-1 bg-transparent" value={scheduleForm.invoiceId} onChange={(e) => setScheduleForm((s) => ({ ...s, invoiceId: e.target.value }))}>
+            <option value="">Select Invoice</option>
+            {invoices.map((invoice) => <option key={invoice.id} value={invoice.id}>{invoice.number} ({invoice.status})</option>)}
+          </select>
+          <input className="border rounded px-2 py-1 bg-transparent" value={scheduleForm.cadence} onChange={(e) => setScheduleForm((s) => ({ ...s, cadence: e.target.value }))} />
+          <input className="border rounded px-2 py-1 bg-transparent" value={scheduleForm.timezone} onChange={(e) => setScheduleForm((s) => ({ ...s, timezone: e.target.value }))} />
+          <button className="px-3 py-1 border rounded" onClick={() => void scheduleReminder()}>Create Schedule</button>
+        </div>
+
         <h3 className="font-medium mb-2">Reminders</h3>
         <TableFilters
-          search={query.search}
-          onSearchChange={(value) => void setQuery({ search: value, page: 1 })}
+          search={searchInput}
+          onSearchChange={setSearchInput}
           selects={[
             {
               key: "status",
@@ -142,6 +186,9 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
           columns={reminderColumns}
           data={reminders}
           meta={remMeta}
+          sortBy={query.remindersSortBy}
+          order={(query.remindersOrder as "asc" | "desc") || "desc"}
+          onSortChange={(sortBy, order) => void setQuery({ remindersSortBy: sortBy, remindersOrder: order, page: 1 })}
           onPageChange={(page) => void setQuery({ page })}
           onPageSizeChange={(pageSize) => void setQuery({ pageSize, page: 1 })}
         />
@@ -150,8 +197,8 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
       <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
         <h3 className="font-medium mb-2">Approvals</h3>
         <TableFilters
-          search={query.search}
-          onSearchChange={(value) => void setQuery({ search: value, page: 1 })}
+          search={searchInput}
+          onSearchChange={setSearchInput}
           selects={[
             {
               key: "approvalStatus",
@@ -182,6 +229,9 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
           columns={approvalColumns}
           data={approvals}
           meta={appMeta}
+          sortBy={query.approvalsSortBy}
+          order={(query.approvalsOrder as "asc" | "desc") || "desc"}
+          onSortChange={(sortBy, order) => void setQuery({ approvalsSortBy: sortBy, approvalsOrder: order, page: 1 })}
           onPageChange={(page) => void setQuery({ page })}
           onPageSizeChange={(pageSize) => void setQuery({ pageSize, page: 1 })}
         />

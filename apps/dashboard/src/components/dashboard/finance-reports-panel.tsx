@@ -42,7 +42,7 @@ export function FinanceReportsPanel({ isDark, invoices }: { isDark: boolean; inv
     if (query.agingAsOf) params.set("agingAsOf", query.agingAsOf);
     void fetch(`/api/reports/finance?${params.toString()}`)
       .then((res) => res.json())
-      .then((data) => setReport(data));
+      .then((payload) => setReport(payload.data ?? payload));
   }, [query.agingAsOf]);
 
   const columns = useMemo<ColumnDef<{ bucket: string; count: number }>[]>(() => [

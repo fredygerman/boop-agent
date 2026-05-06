@@ -824,7 +824,7 @@ type PageParams = {
   pageSize?: number;
 };
 
-export async function listApprovalsPage(input: PageParams & { status?: string; consumed?: string; search?: string }) {
+export async function listApprovalsPage(input: PageParams & { status?: string; consumed?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
   const page = Math.max(1, input.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
   const offset = (page - 1) * pageSize;
@@ -836,11 +836,22 @@ export async function listApprovalsPage(input: PageParams & { status?: string; c
   if (input.search) predicates.push(or(ilike(approvals.actionType, `%${input.search}%`), ilike(approvals.resourceId, `%${input.search}%`)));
 
   const where = predicates.length ? and(...predicates) : undefined;
+  const sortMap: Record<string, any> = {
+    createdAt: approvals.createdAt,
+    status: approvals.status,
+    actionType: approvals.actionType,
+    resourceId: approvals.resourceId,
+    approvedBy: approvals.approvedBy,
+    consumedAt: approvals.consumedAt,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? approvals.createdAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
   const rows = await db
     .select()
     .from(approvals)
     .where(where)
-    .orderBy(desc(approvals.createdAt))
+    .orderBy(sortDirection)
     .limit(pageSize)
     .offset(offset);
   const countRows = await db
@@ -860,7 +871,7 @@ export async function listApprovalsPage(input: PageParams & { status?: string; c
   };
 }
 
-export async function listPaymentRemindersPage(input: PageParams & { status?: string; search?: string }) {
+export async function listPaymentRemindersPage(input: PageParams & { status?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
   const page = Math.max(1, input.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
   const offset = (page - 1) * pageSize;
@@ -870,11 +881,21 @@ export async function listPaymentRemindersPage(input: PageParams & { status?: st
   if (input.search) predicates.push(or(ilike(paymentReminders.reminderType, `%${input.search}%`), ilike(paymentReminders.invoiceId, `%${input.search}%`)));
   const where = predicates.length ? and(...predicates) : undefined;
 
+  const sortMap: Record<string, any> = {
+    createdAt: paymentReminders.createdAt,
+    status: paymentReminders.status,
+    reminderType: paymentReminders.reminderType,
+    invoiceId: paymentReminders.invoiceId,
+    channel: paymentReminders.channel,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? paymentReminders.createdAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
   const rows = await db
     .select()
     .from(paymentReminders)
     .where(where)
-    .orderBy(desc(paymentReminders.createdAt))
+    .orderBy(sortDirection)
     .limit(pageSize)
     .offset(offset);
   const countRows = await db

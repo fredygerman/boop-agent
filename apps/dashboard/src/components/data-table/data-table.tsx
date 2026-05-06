@@ -1,9 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from "@tanstack/react-table";
+import { flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 
 export type TableMeta = {
   page: number;
@@ -16,6 +12,9 @@ export function DataTable<TData>({
   columns,
   data,
   meta,
+  sortBy,
+  order,
+  onSortChange,
   onPageChange,
   onPageSizeChange,
   className,
@@ -23,6 +22,9 @@ export function DataTable<TData>({
   columns: ColumnDef<TData>[];
   data: TData[];
   meta: TableMeta;
+  sortBy?: string;
+  order?: "asc" | "desc";
+  onSortChange?: (sortBy: string, order: "asc" | "desc") => void;
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   className?: string;
@@ -31,6 +33,7 @@ export function DataTable<TData>({
     data,
     columns,
     getCoreRowModel: getCoreRowModel(),
+    manualSorting: true,
   });
 
   return (
@@ -40,13 +43,28 @@ export function DataTable<TData>({
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id} className="border-b">
-                {headerGroup.headers.map((header) => (
-                  <th key={header.id} className="text-left px-3 py-2 font-medium whitespace-nowrap">
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(header.column.columnDef.header, header.getContext())}
-                  </th>
-                ))}
+                {headerGroup.headers.map((header) => {
+                  const metaSortKey = (header.column.columnDef.meta as any)?.sortKey as string | undefined;
+                  const isSorted = sortBy && metaSortKey === sortBy;
+                  const arrow = isSorted ? (order === "asc" ? "↑" : "↓") : "";
+                  return (
+                    <th key={header.id} className="text-left px-3 py-2 font-medium whitespace-nowrap">
+                      {header.isPlaceholder ? null : (
+                        <div className="flex items-center gap-1">
+                          {flexRender(header.column.columnDef.header, header.getContext())}
+                          {metaSortKey && onSortChange ? (
+                            <button
+                              className="text-xs border rounded px-1 py-0.5"
+                              onClick={() => onSortChange(metaSortKey, isSorted && order === "asc" ? "desc" : "asc")}
+                            >
+                              Sort {arrow}
+                            </button>
+                          ) : null}
+                        </div>
+                      )}
+                    </th>
+                  );
+                })}
               </tr>
             ))}
           </thead>
@@ -86,20 +104,8 @@ export function DataTable<TData>({
               <option key={size} value={String(size)}>{size}/page</option>
             ))}
           </select>
-          <button
-            className="px-2 py-1 border rounded"
-            onClick={() => onPageChange(Math.max(1, meta.page - 1))}
-            disabled={meta.page <= 1}
-          >
-            Prev
-          </button>
-          <button
-            className="px-2 py-1 border rounded"
-            onClick={() => onPageChange(Math.min(meta.totalPages, meta.page + 1))}
-            disabled={meta.page >= meta.totalPages}
-          >
-            Next
-          </button>
+          <button className="px-2 py-1 border rounded" onClick={() => onPageChange(Math.max(1, meta.page - 1))} disabled={meta.page <= 1}>Prev</button>
+          <button className="px-2 py-1 border rounded" onClick={() => onPageChange(Math.min(meta.totalPages, meta.page + 1))} disabled={meta.page >= meta.totalPages}>Next</button>
         </div>
       </div>
     </div>
