@@ -302,6 +302,8 @@ export const approvals = pgTable(
     approvedBy: text("approved_by"),
     rejectedReason: text("rejected_reason"),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    consumedBy: text("consumed_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({

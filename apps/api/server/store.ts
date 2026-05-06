@@ -22,6 +22,7 @@ import {
   usageRecords,
 } from "@boop/db";
 import { embed } from "./embeddings.js";
+import { computeNextRunAt } from "./schedule.js";
 
 function id(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -392,25 +393,6 @@ function parseJsonArray(value: string | null | undefined): string[] {
   }
 }
 
-function computeNextRunAt(schedule: string): Date | null {
-  const now = Date.now();
-  // Very small cron parser for minute/hour/day/month/dow. Good enough for phase bootstrapping.
-  const parts = schedule.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-
-  const [minField, hourField] = parts;
-  const minutes = minField === "*" ? [...Array(60).keys()] : [Number(minField)].filter((n) => Number.isInteger(n) && n >= 0 && n < 60);
-  const hours = hourField === "*" ? [...Array(24).keys()] : [Number(hourField)].filter((n) => Number.isInteger(n) && n >= 0 && n < 24);
-  if (minutes.length === 0 || hours.length === 0) return null;
-
-  for (let offset = 1; offset <= 60 * 24 * 14; offset += 1) {
-    const candidate = new Date(now + offset * 60_000);
-    if (hours.includes(candidate.getHours()) && minutes.includes(candidate.getMinutes())) {
-      return candidate;
-    }
-  }
-  return null;
-}
 
 export async function listAutomations(limit = 200) {
   const rows = await db.select().from(automations).orderBy(desc(automations.createdAt)).limit(limit);
@@ -435,7 +417,7 @@ export async function createAutomation(input: {
     schedule: input.schedule,
     timezone: input.timezone ?? "UTC",
     enabled: input.enabled === false ? 0 : 1,
-    nextRunAt: input.enabled === false ? null : computeNextRunAt(input.schedule),
+    nextRunAt: input.enabled === false ? null : computeNextRunAt(input.schedule, input.timezone ?? "UTC"),
     notifyConversationId: input.notifyConversationId,
   });
   const rows = await db.select().from(automations).where(eq(automations.id, rowId)).limit(1);
@@ -455,6 +437,9 @@ export async function updateAutomation(
     notifyConversationId: string | null;
   }>,
 ) {
+  const currentRows = await db.select().from(automations).where(eq(automations.id, automationId)).limit(1);
+  const current = currentRows[0];
+  if (!current) return null;
   const patch: Record<string, unknown> = { updatedAt: new Date() };
   if (updates.name !== undefined) patch.name = updates.name;
   if (updates.task !== undefined) patch.task = updates.task;
@@ -464,12 +449,13 @@ export async function updateAutomation(
   if (updates.enabled !== undefined) patch.enabled = updates.enabled ? 1 : 0;
   if (updates.notifyConversationId !== undefined) patch.notifyConversationId = updates.notifyConversationId;
   if (updates.schedule !== undefined || updates.enabled !== undefined) {
-    patch.nextRunAt = updates.enabled === false ? null : computeNextRunAt(String(patch.schedule ?? "* * * * *"));
+    const nextSchedule = String(patch.schedule ?? current.schedule);
+    const nextTz = String(patch.timezone ?? current.timezone);
+    patch.nextRunAt = updates.enabled === false ? null : computeNextRunAt(nextSchedule, nextTz);
   }
 
   await db.update(automations).set(patch as any).where(eq(automations.id, automationId));
   const rows = await db.select().from(automations).where(eq(automations.id, automationId)).limit(1);
-  if (!rows[0]) return null;
   return { ...rows[0], integrations: parseJsonArray(rows[0].integrations), enabled: Boolean(rows[0].enabled) };
 }
 
@@ -530,6 +516,13 @@ export async function completeAutomationRun(input: {
   agentId?: string;
   schedule: string;
 }) {
+  const automationRows = await db
+    .select({ timezone: automations.timezone })
+    .from(automations)
+    .where(eq(automations.id, input.automationId))
+    .limit(1);
+  const timezone = automationRows[0]?.timezone ?? "UTC";
+
   await db
     .update(automationRuns)
     .set({
@@ -545,7 +538,7 @@ export async function completeAutomationRun(input: {
     .update(automations)
     .set({
       lastRunAt: new Date(),
-      nextRunAt: computeNextRunAt(input.schedule),
+      nextRunAt: computeNextRunAt(input.schedule, timezone),
       leaseOwner: null,
       leaseExpiresAt: null,
       updatedAt: new Date(),
@@ -812,7 +805,7 @@ export async function createPaymentSchedule(input: {
     timezone: input.timezone ?? "UTC",
     enabled: input.enabled === false ? 0 : 1,
     requireApproval: input.requireApproval === false ? 0 : 1,
-    nextRunAt: input.enabled === false ? null : computeNextRunAt(input.cadence),
+    nextRunAt: input.enabled === false ? null : computeNextRunAt(input.cadence, input.timezone ?? "UTC"),
   });
   const rows = await db.select().from(paymentSchedules).where(eq(paymentSchedules.id, rowId)).limit(1);
   return rows[0];
@@ -859,6 +852,8 @@ export async function resolveApproval(input: { approvalId: string; approved: boo
       approvedBy: input.actor ?? "dashboard-user",
       rejectedReason: input.approved ? null : (input.reason ?? "rejected"),
       resolvedAt: new Date(),
+      consumedAt: input.approved ? null : new Date(),
+      consumedBy: input.approved ? null : (input.actor ?? "dashboard-user"),
     })
     .where(eq(approvals.id, input.approvalId));
   await addAuditLog({
@@ -870,6 +865,28 @@ export async function resolveApproval(input: { approvalId: string; approved: boo
   });
   const updated = await db.select().from(approvals).where(eq(approvals.id, input.approvalId)).limit(1);
   return updated[0] ?? null;
+}
+
+export async function claimApprovedReminderApprovals(workerId: string, limit = 50) {
+  const claimed = await db.execute(sql`
+    with due as (
+      select id
+      from approvals
+      where status = 'approved'
+        and action_type = 'send_payment_reminder'
+        and consumed_at is null
+      order by resolved_at asc nulls last, created_at asc
+      limit ${limit}
+      for update skip locked
+    )
+    update approvals a
+      set consumed_at = now(),
+          consumed_by = ${workerId}
+    from due
+    where a.id = due.id
+    returning a.*
+  `) as any;
+  return (claimed.rows ?? claimed) as Array<typeof approvals.$inferSelect>;
 }
 
 export async function addAuditLog(input: { actor: string; action: string; entityType: string; entityId: string; metadata?: unknown }) {
@@ -907,11 +924,11 @@ export async function claimDuePaymentSchedules(workerId: string, limit = 10) {
   return (claimed.rows ?? claimed) as Array<typeof paymentSchedules.$inferSelect>;
 }
 
-export async function releasePaymentScheduleLease(scheduleId: string, cadence: string) {
+export async function releasePaymentScheduleLease(scheduleId: string, cadence: string, timezone = "UTC") {
   await db
     .update(paymentSchedules)
     .set({
-      nextRunAt: computeNextRunAt(cadence),
+      nextRunAt: computeNextRunAt(cadence, timezone),
       leaseOwner: null,
       leaseExpiresAt: null,
       updatedAt: new Date(),
