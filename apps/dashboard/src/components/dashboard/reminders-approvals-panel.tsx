@@ -31,7 +31,7 @@ type InvoiceLite = { id: string; number: string; status: string };
 
 const emptyMeta: TableMeta = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
 
-export function RemindersApprovalsPanel({ isDark, invoices }: { isDark: boolean; invoices: InvoiceLite[] }) {
+export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
   const [query, setQuery] = useQueryStates(
     {
       page: parseAsInteger.withDefault(1),
@@ -51,6 +51,7 @@ export function RemindersApprovalsPanel({ isDark, invoices }: { isDark: boolean;
   const [searchInput, setSearchInput] = useState(query.search);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceLite[]>([]);
   const [remMeta, setRemMeta] = useState<TableMeta>(emptyMeta);
   const [appMeta, setAppMeta] = useState<TableMeta>(emptyMeta);
   const [scheduleForm, setScheduleForm] = useState({ invoiceId: "", cadence: "0 9 * * *", timezone: "UTC", requireApproval: true });
@@ -81,9 +82,10 @@ export function RemindersApprovalsPanel({ isDark, invoices }: { isDark: boolean;
     params.set("approvalsSortBy", query.approvalsSortBy);
     params.set("approvalsOrder", query.approvalsOrder);
 
-    const res = await fetch(`/api/payments/reminders?${params.toString()}`);
+    const res = await fetch(`/api/page/reminders?${params.toString()}`);
     const payload = await res.json();
     const body = payload.data ?? payload;
+    setInvoices(body.invoices ?? []);
     setReminders(body.reminders?.data ?? []);
     setApprovals(body.approvals?.data ?? []);
     setRemMeta(body.reminders?.meta ?? emptyMeta);

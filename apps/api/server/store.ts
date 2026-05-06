@@ -956,6 +956,16 @@ export async function getFinanceReport(input: { agingAsOf?: string }) {
   };
 }
 
+export async function listOverdueInvoices(limit = 200, agingAsOf?: string) {
+  const now = agingAsOf ? new Date(agingAsOf) : new Date();
+  return db
+    .select()
+    .from(invoices)
+    .where(and(inArray(invoices.status, ["issued", "overdue"]), lte(invoices.dueDate, now)))
+    .orderBy(desc(invoices.dueDate))
+    .limit(limit);
+}
+
 export async function createApproval(input: { actionType: string; resourceId: string; payload: unknown }) {
   const rowId = id("appr");
   await db.insert(approvals).values({

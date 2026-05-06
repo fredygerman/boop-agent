@@ -15,10 +15,12 @@ export function FinancePage() {
   const [newInvoice, setNewInvoice] = useState({ clientId: "", dealId: "", number: "", amountDue: "0", currency: "USD", dueDate: new Date().toISOString().slice(0, 16) });
 
   async function refresh() {
-    const [cRes, dRes, iRes] = await Promise.all([fetch("/api/clients"), fetch("/api/deals"), fetch("/api/invoices")]);
-    setClients(await cRes.json());
-    setDeals(await dRes.json());
-    setInvoices(await iRes.json());
+    const res = await fetch("/api/page/finance");
+    const payload = await res.json();
+    const data = payload.data ?? payload;
+    setClients(data.clients ?? []);
+    setDeals(data.deals ?? []);
+    setInvoices(data.invoices ?? []);
   }
 
   useEffect(() => {

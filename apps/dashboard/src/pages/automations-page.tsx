@@ -10,9 +10,11 @@ export function AutomationsPage() {
   const [newAuto, setNewAuto] = useState({ name: "", task: "", schedule: "0 9 * * *", timezone: "UTC" });
 
   async function refresh() {
-    const [aRes, rRes] = await Promise.all([fetch("/api/automations"), fetch("/api/automations/runs")]);
-    setAutomations(await aRes.json());
-    setRuns(await rRes.json());
+    const res = await fetch("/api/page/automations");
+    const payload = await res.json();
+    const data = payload.data ?? payload;
+    setAutomations(data.automations ?? []);
+    setRuns(data.runs ?? []);
   }
 
   useEffect(() => {

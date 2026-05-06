@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { parseAsString, useQueryStates } from "nuqs";
 import { DataTable } from "../data-table/data-table.js";
@@ -27,23 +27,23 @@ type FinanceReport = {
   };
 };
 
-export function FinanceReportsPanel({ isDark, invoices }: { isDark: boolean; invoices: Invoice[] }) {
+export function FinanceReportsPanel({
+  isDark,
+  report,
+  overdueInvoices,
+  onAgingAsOfChange,
+}: {
+  isDark: boolean;
+  report: FinanceReport | null;
+  overdueInvoices: Invoice[];
+  onAgingAsOfChange: (value: string) => void;
+}) {
   const [query, setQuery] = useQueryStates(
     {
       agingAsOf: parseAsString.withDefault(""),
     },
     { history: "push" },
   );
-
-  const [report, setReport] = useState<FinanceReport | null>(null);
-
-  useEffect(() => {
-    const params = new URLSearchParams();
-    if (query.agingAsOf) params.set("agingAsOf", query.agingAsOf);
-    void fetch(`/api/reports/finance?${params.toString()}`)
-      .then((res) => res.json())
-      .then((payload) => setReport(payload.data ?? payload));
-  }, [query.agingAsOf]);
 
   const columns = useMemo<ColumnDef<{ bucket: string; count: number }>[]>(() => [
     { header: "Aging Bucket", cell: ({ row }) => row.original.bucket },
@@ -60,7 +60,7 @@ export function FinanceReportsPanel({ isDark, invoices }: { isDark: boolean; inv
       ]
     : [];
 
-  const overdueInvoices = invoices.filter((invoice) => ["issued", "overdue"].includes(invoice.status) && new Date(invoice.dueDate).getTime() < Date.now());
+  const shownOverdue = overdueInvoices;
 
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -72,10 +72,13 @@ export function FinanceReportsPanel({ isDark, invoices }: { isDark: boolean; inv
               type="datetime-local"
               className="block border rounded px-2 py-1 bg-transparent"
               value={query.agingAsOf}
-              onChange={(e) => void setQuery({ agingAsOf: e.target.value })}
+              onChange={(e) => {
+                void setQuery({ agingAsOf: e.target.value });
+                onAgingAsOfChange(e.target.value);
+              }}
             />
           </label>
-          <button className="px-2 py-1 border rounded text-xs" onClick={() => void setQuery({ agingAsOf: "" })}>Reset</button>
+          <button className="px-2 py-1 border rounded text-xs" onClick={() => { void setQuery({ agingAsOf: "" }); onAgingAsOfChange(""); }}>Reset</button>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 text-sm">
@@ -101,7 +104,7 @@ export function FinanceReportsPanel({ isDark, invoices }: { isDark: boolean; inv
       <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
         <h3 className="font-medium mb-2">Overdue Invoice List</h3>
         <div className="space-y-2 max-h-[300px] overflow-auto text-sm">
-          {overdueInvoices.length === 0 ? <div className="opacity-70">No overdue invoices.</div> : overdueInvoices.map((invoice) => (
+          {shownOverdue.length === 0 ? <div className="opacity-70">No overdue invoices.</div> : shownOverdue.map((invoice) => (
             <div key={invoice.id} className={isDark ? "border-b border-slate-800 pb-2" : "border-b border-slate-200 pb-2"}>
               <div className="font-medium">{invoice.number} · {invoice.currency} {invoice.amountDue}</div>
               <div className="text-xs opacity-70">Due {new Date(invoice.dueDate).toLocaleString()} · {invoice.status}</div>

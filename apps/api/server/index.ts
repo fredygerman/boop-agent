@@ -33,6 +33,7 @@ import {
   listEvents,
   listInvoices,
   listMemories,
+  listOverdueInvoices,
   listPaymentRemindersPage,
   recentMessages,
   resolveApproval,
@@ -303,6 +304,51 @@ async function main() {
       agingAsOf: req.query.agingAsOf ? String(req.query.agingAsOf) : undefined,
     });
     res.json({ ok: true, data: report });
+  });
+
+  app.get("/api/page/finance", async (_req, res) => {
+    const [clients, deals, invoices] = await Promise.all([
+      listClients(500),
+      listDeals(500),
+      listInvoices(500),
+    ]);
+    res.json({ ok: true, data: { clients, deals, invoices } });
+  });
+
+  app.get("/api/page/automations", async (_req, res) => {
+    const [automations, runs] = await Promise.all([
+      listAutomations(300),
+      listAutomationRuns(500),
+    ]);
+    res.json({ ok: true, data: { automations, runs } });
+  });
+
+  app.get("/api/page/reminders", async (_req, res) => {
+    const page = Number(_req.query.page || 1);
+    const pageSize = Number(_req.query.pageSize || 20);
+    const status = _req.query.status ? String(_req.query.status) : undefined;
+    const search = _req.query.search ? String(_req.query.search) : undefined;
+    const approvalStatus = _req.query.approvalStatus ? String(_req.query.approvalStatus) : undefined;
+    const consumed = _req.query.consumed ? String(_req.query.consumed) : undefined;
+    const remindersSortBy = _req.query.remindersSortBy ? String(_req.query.remindersSortBy) : "createdAt";
+    const remindersOrder = _req.query.remindersOrder === "asc" ? "asc" : "desc";
+    const approvalsSortBy = _req.query.approvalsSortBy ? String(_req.query.approvalsSortBy) : "createdAt";
+    const approvalsOrder = _req.query.approvalsOrder === "asc" ? "asc" : "desc";
+    const [invoices, reminders, approvals] = await Promise.all([
+      listInvoices(500),
+      listPaymentRemindersPage({ page, pageSize, status, search, sortBy: remindersSortBy, order: remindersOrder }),
+      listApprovalsPage({ page, pageSize, status: approvalStatus, consumed, search, sortBy: approvalsSortBy, order: approvalsOrder }),
+    ]);
+    res.json({ ok: true, data: { invoices, reminders, approvals } });
+  });
+
+  app.get("/api/page/reports", async (req, res) => {
+    const agingAsOf = req.query.agingAsOf ? String(req.query.agingAsOf) : undefined;
+    const [report, overdueInvoices] = await Promise.all([
+      getFinanceReport({ agingAsOf }),
+      listOverdueInvoices(300, agingAsOf),
+    ]);
+    res.json({ ok: true, data: { report, overdueInvoices } });
   });
 
   app.post("/api/approvals/:id/approve", async (req, res) => {
