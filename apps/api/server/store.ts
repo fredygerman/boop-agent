@@ -2,14 +2,21 @@ import { and, asc, desc, eq, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "@boop/db";
 import {
   agentLogs,
+  approvals,
+  auditLogs,
   automationRuns,
   automations,
+  clients,
   conversations,
+  deals,
   drafts,
   executionAgents,
+  invoices,
   memories,
   memoryEmbeddings,
   messages,
+  paymentReminders,
+  paymentSchedules,
   sendblueDedup,
   settings,
   usageRecords,
@@ -22,7 +29,7 @@ function id(prefix: string): string {
 
 export type EventDTO = {
   id: string;
-  source: "message" | "agent_log" | "automation_run" | "usage";
+  source: "message" | "agent_log" | "automation_run" | "usage" | "invoice" | "reminder" | "approval";
   title: string;
   detail: string;
   at: string;
@@ -554,11 +561,14 @@ export async function releaseAutomationLease(automationId: string) {
 }
 
 export async function listEvents(limit = 200): Promise<EventDTO[]> {
-  const [messageRows, agentRows, runRows, usageRows] = await Promise.all([
+  const [messageRows, agentRows, runRows, usageRows, invoiceRows, reminderRows, approvalRows] = await Promise.all([
     db.select().from(messages).orderBy(desc(messages.createdAt)).limit(limit),
     db.select().from(agentLogs).orderBy(desc(agentLogs.createdAt)).limit(limit),
     db.select().from(automationRuns).orderBy(desc(automationRuns.startedAt)).limit(limit),
     db.select().from(usageRecords).orderBy(desc(usageRecords.createdAt)).limit(limit),
+    db.select().from(invoices).orderBy(desc(invoices.updatedAt)).limit(limit),
+    db.select().from(paymentReminders).orderBy(desc(paymentReminders.updatedAt)).limit(limit),
+    db.select().from(approvals).orderBy(desc(approvals.createdAt)).limit(limit),
   ]);
 
   const events: EventDTO[] = [
@@ -590,6 +600,27 @@ export async function listEvents(limit = 200): Promise<EventDTO[]> {
       detail: `in:${row.inputTokens} out:${row.outputTokens} $${row.costUsd}`,
       at: row.createdAt.toISOString(),
     })),
+    ...invoiceRows.map((row) => ({
+      id: `invoice:${row.id}`,
+      source: "invoice" as const,
+      title: `invoice_${row.status}`,
+      detail: `${row.number} due ${row.dueDate.toISOString()}`,
+      at: row.updatedAt.toISOString(),
+    })),
+    ...reminderRows.map((row) => ({
+      id: `reminder:${row.id}`,
+      source: "reminder" as const,
+      title: row.status === "sent" ? "reminder_sent" : "reminder_queued",
+      detail: `${row.reminderType} ${row.channel}`,
+      at: row.updatedAt.toISOString(),
+    })),
+    ...approvalRows.map((row) => ({
+      id: `approval:${row.id}`,
+      source: "approval" as const,
+      title: row.status === "pending" ? "approval_requested" : "approval_resolved",
+      detail: `${row.actionType} for ${row.resourceId}`,
+      at: (row.resolvedAt ?? row.createdAt).toISOString(),
+    })),
   ];
 
   events.sort((a, b) => (a.at < b.at ? 1 : -1));
@@ -610,4 +641,340 @@ export async function backfillMissingMemoryEmbeddings(limit = 100) {
     embedded += 1;
   }
   return { embedded };
+}
+
+export async function listClients(limit = 200) {
+  return db.select().from(clients).orderBy(desc(clients.createdAt)).limit(limit);
+}
+
+export async function createClient(input: {
+  name: string;
+  email?: string;
+  phone?: string;
+  status?: string;
+  notes?: string;
+}) {
+  const rowId = id("client");
+  await db.insert(clients).values({
+    id: rowId,
+    name: input.name,
+    email: input.email,
+    phone: input.phone,
+    status: input.status ?? "active",
+    notes: input.notes,
+  });
+  const rows = await db.select().from(clients).where(eq(clients.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function updateClient(clientId: string, updates: Partial<{ name: string; email: string | null; phone: string | null; status: string; notes: string | null }>) {
+  await db.update(clients).set({ ...updates, updatedAt: new Date() }).where(eq(clients.id, clientId));
+  const rows = await db.select().from(clients).where(eq(clients.id, clientId)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function listDeals(limit = 300) {
+  return db.select().from(deals).orderBy(desc(deals.updatedAt)).limit(limit);
+}
+
+export async function createDeal(input: {
+  clientId: string;
+  title: string;
+  stage?: string;
+  owner?: string;
+  amount?: number;
+  currency?: string;
+  notes?: string;
+}) {
+  const rowId = id("deal");
+  await db.insert(deals).values({
+    id: rowId,
+    clientId: input.clientId,
+    title: input.title,
+    stage: input.stage ?? "lead",
+    owner: input.owner,
+    amount: (input.amount ?? 0).toString(),
+    currency: input.currency ?? "USD",
+    notes: input.notes,
+  });
+  const rows = await db.select().from(deals).where(eq(deals.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function updateDeal(dealId: string, updates: Partial<{ title: string; stage: string; owner: string | null; amount: number; currency: string; notes: string | null }>) {
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  if (updates.title !== undefined) patch.title = updates.title;
+  if (updates.stage !== undefined) patch.stage = updates.stage;
+  if (updates.owner !== undefined) patch.owner = updates.owner;
+  if (updates.amount !== undefined) patch.amount = updates.amount.toString();
+  if (updates.currency !== undefined) patch.currency = updates.currency;
+  if (updates.notes !== undefined) patch.notes = updates.notes;
+  await db.update(deals).set(patch as any).where(eq(deals.id, dealId));
+  const rows = await db.select().from(deals).where(eq(deals.id, dealId)).limit(1);
+  return rows[0] ?? null;
+}
+
+const ALLOWED_INVOICE_STATUS: Record<string, string[]> = {
+  draft: ["issued", "cancelled"],
+  issued: ["paid", "overdue", "cancelled"],
+  overdue: ["paid", "cancelled"],
+  paid: [],
+  cancelled: [],
+};
+
+export async function listInvoices(limit = 400) {
+  return db.select().from(invoices).orderBy(desc(invoices.dueDate)).limit(limit);
+}
+
+export async function createInvoice(input: {
+  clientId: string;
+  dealId?: string;
+  number: string;
+  amountDue: number;
+  currency?: string;
+  dueDate: string;
+  status?: string;
+  notes?: string;
+}) {
+  const rowId = id("inv");
+  await db.insert(invoices).values({
+    id: rowId,
+    clientId: input.clientId,
+    dealId: input.dealId,
+    number: input.number,
+    amountDue: input.amountDue.toString(),
+    currency: input.currency ?? "USD",
+    dueDate: new Date(input.dueDate),
+    status: input.status ?? "draft",
+    issuedAt: input.status === "issued" ? new Date() : null,
+    paidAt: input.status === "paid" ? new Date() : null,
+    notes: input.notes,
+  });
+  await addAuditLog({
+    actor: "system",
+    action: "invoice_created",
+    entityType: "invoice",
+    entityId: rowId,
+    metadata: { number: input.number, amountDue: input.amountDue },
+  });
+  const rows = await db.select().from(invoices).where(eq(invoices.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function updateInvoice(invoiceId: string, updates: Partial<{ number: string; amountDue: number; currency: string; dueDate: string; status: string; notes: string | null }>) {
+  const existing = await db.select().from(invoices).where(eq(invoices.id, invoiceId)).limit(1);
+  const invoice = existing[0];
+  if (!invoice) return null;
+
+  if (updates.status && updates.status !== invoice.status) {
+    const allowed = ALLOWED_INVOICE_STATUS[invoice.status] ?? [];
+    if (!allowed.includes(updates.status)) {
+      throw new Error(`invalid invoice status transition: ${invoice.status} -> ${updates.status}`);
+    }
+  }
+
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  if (updates.number !== undefined) patch.number = updates.number;
+  if (updates.amountDue !== undefined) patch.amountDue = updates.amountDue.toString();
+  if (updates.currency !== undefined) patch.currency = updates.currency;
+  if (updates.dueDate !== undefined) patch.dueDate = new Date(updates.dueDate);
+  if (updates.status !== undefined) {
+    patch.status = updates.status;
+    if (updates.status === "issued") patch.issuedAt = invoice.issuedAt ?? new Date();
+    if (updates.status === "paid") patch.paidAt = new Date();
+  }
+  if (updates.notes !== undefined) patch.notes = updates.notes;
+
+  await db.update(invoices).set(patch as any).where(eq(invoices.id, invoiceId));
+  const rows = await db.select().from(invoices).where(eq(invoices.id, invoiceId)).limit(1);
+  await addAuditLog({
+    actor: "system",
+    action: "invoice_updated",
+    entityType: "invoice",
+    entityId: invoiceId,
+    metadata: updates,
+  });
+  return rows[0] ?? null;
+}
+
+export async function createPaymentSchedule(input: {
+  invoiceId: string;
+  cadence: string;
+  timezone?: string;
+  enabled?: boolean;
+  requireApproval?: boolean;
+}) {
+  const rowId = id("ps");
+  await db.insert(paymentSchedules).values({
+    id: rowId,
+    invoiceId: input.invoiceId,
+    cadence: input.cadence,
+    timezone: input.timezone ?? "UTC",
+    enabled: input.enabled === false ? 0 : 1,
+    requireApproval: input.requireApproval === false ? 0 : 1,
+    nextRunAt: input.enabled === false ? null : computeNextRunAt(input.cadence),
+  });
+  const rows = await db.select().from(paymentSchedules).where(eq(paymentSchedules.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function listPaymentReminders(limit = 500) {
+  return db.select().from(paymentReminders).orderBy(desc(paymentReminders.createdAt)).limit(limit);
+}
+
+export async function listApprovals(limit = 300) {
+  return db.select().from(approvals).orderBy(desc(approvals.createdAt)).limit(limit);
+}
+
+export async function createApproval(input: { actionType: string; resourceId: string; payload: unknown }) {
+  const rowId = id("appr");
+  await db.insert(approvals).values({
+    id: rowId,
+    actionType: input.actionType,
+    resourceId: input.resourceId,
+    status: "pending",
+    payload: JSON.stringify(input.payload),
+  });
+  await addAuditLog({
+    actor: "system",
+    action: "approval_requested",
+    entityType: "approval",
+    entityId: rowId,
+    metadata: { actionType: input.actionType, resourceId: input.resourceId },
+  });
+  const rows = await db.select().from(approvals).where(eq(approvals.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function resolveApproval(input: { approvalId: string; approved: boolean; actor?: string; reason?: string }) {
+  const rows = await db.select().from(approvals).where(eq(approvals.id, input.approvalId)).limit(1);
+  const approval = rows[0];
+  if (!approval) return null;
+  if (approval.status !== "pending") return approval;
+  const nextStatus = input.approved ? "approved" : "rejected";
+  await db
+    .update(approvals)
+    .set({
+      status: nextStatus,
+      approvedBy: input.actor ?? "dashboard-user",
+      rejectedReason: input.approved ? null : (input.reason ?? "rejected"),
+      resolvedAt: new Date(),
+    })
+    .where(eq(approvals.id, input.approvalId));
+  await addAuditLog({
+    actor: input.actor ?? "dashboard-user",
+    action: "approval_resolved",
+    entityType: "approval",
+    entityId: input.approvalId,
+    metadata: { status: nextStatus, reason: input.reason },
+  });
+  const updated = await db.select().from(approvals).where(eq(approvals.id, input.approvalId)).limit(1);
+  return updated[0] ?? null;
+}
+
+export async function addAuditLog(input: { actor: string; action: string; entityType: string; entityId: string; metadata?: unknown }) {
+  await db.insert(auditLogs).values({
+    id: id("audit"),
+    actor: input.actor,
+    action: input.action,
+    entityType: input.entityType,
+    entityId: input.entityId,
+    metadata: input.metadata ? JSON.stringify(input.metadata) : null,
+  });
+}
+
+export async function claimDuePaymentSchedules(workerId: string, limit = 10) {
+  const claimed = await db.execute(sql`
+    with due as (
+      select id
+      from payment_schedules
+      where enabled = 1
+        and next_run_at is not null
+        and next_run_at <= now()
+        and (lease_expires_at is null or lease_expires_at < now())
+      order by next_run_at asc
+      limit ${limit}
+      for update skip locked
+    )
+    update payment_schedules s
+      set lease_owner = ${workerId},
+          lease_expires_at = now() + interval '60 seconds',
+          updated_at = now()
+    from due
+    where s.id = due.id
+    returning s.*
+  `) as any;
+  return (claimed.rows ?? claimed) as Array<typeof paymentSchedules.$inferSelect>;
+}
+
+export async function releasePaymentScheduleLease(scheduleId: string, cadence: string) {
+  await db
+    .update(paymentSchedules)
+    .set({
+      nextRunAt: computeNextRunAt(cadence),
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(paymentSchedules.id, scheduleId));
+}
+
+export async function createPaymentReminder(input: {
+  scheduleId: string;
+  invoiceId: string;
+  clientId: string;
+  reminderType: "upcoming" | "overdue" | "follow_up";
+  status?: string;
+  approvalId?: string;
+}) {
+  const rowId = id("pr");
+  await db.insert(paymentReminders).values({
+    id: rowId,
+    scheduleId: input.scheduleId,
+    invoiceId: input.invoiceId,
+    clientId: input.clientId,
+    reminderType: input.reminderType,
+    status: input.status ?? "queued",
+    approvalId: input.approvalId,
+    channel: "email",
+  });
+  const rows = await db.select().from(paymentReminders).where(eq(paymentReminders.id, rowId)).limit(1);
+  await addAuditLog({
+    actor: "worker",
+    action: "reminder_queued",
+    entityType: "payment_reminder",
+    entityId: rowId,
+  });
+  return rows[0];
+}
+
+export async function updatePaymentReminder(reminderId: string, patch: Partial<{
+  status: string;
+  providerMessageId: string | null;
+  providerStatus: string | null;
+  retries: number;
+  lastError: string | null;
+  sentAt: Date | null;
+  approvalId: string | null;
+}>) {
+  await db.update(paymentReminders).set({ ...patch, updatedAt: new Date() }).where(eq(paymentReminders.id, reminderId));
+  const rows = await db.select().from(paymentReminders).where(eq(paymentReminders.id, reminderId)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function getPaymentReminder(reminderId: string) {
+  const rows = await db.select().from(paymentReminders).where(eq(paymentReminders.id, reminderId)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function getPaymentScheduleContext(scheduleId: string) {
+  const schedules = await db.select().from(paymentSchedules).where(eq(paymentSchedules.id, scheduleId)).limit(1);
+  const schedule = schedules[0];
+  if (!schedule) return null;
+  const invRows = await db.select().from(invoices).where(eq(invoices.id, schedule.invoiceId)).limit(1);
+  const invoice = invRows[0];
+  if (!invoice) return null;
+  const clientRows = await db.select().from(clients).where(eq(clients.id, invoice.clientId)).limit(1);
+  const client = clientRows[0] ?? null;
+  return { schedule, invoice, client };
 }

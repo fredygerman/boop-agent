@@ -202,3 +202,158 @@ export const automationRuns = pgTable(
     byStarted: index("automation_runs_by_started_idx").on(table.startedAt),
   }),
 );
+
+export const clients = pgTable(
+  "clients",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    status: varchar("status", { length: 24 }).notNull().default("active"),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byStatus: index("clients_by_status_idx").on(table.status),
+  }),
+);
+
+export const deals = pgTable(
+  "deals",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    clientId: varchar("client_id", { length: 64 })
+      .notNull()
+      .references(() => clients.id),
+    title: text("title").notNull(),
+    stage: varchar("stage", { length: 24 }).notNull().default("lead"),
+    owner: text("owner"),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull().default("0"),
+    currency: varchar("currency", { length: 8 }).notNull().default("USD"),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byStageUpdated: index("deals_by_stage_updated_idx").on(table.stage, table.updatedAt),
+    byClient: index("deals_by_client_idx").on(table.clientId),
+  }),
+);
+
+export const invoices = pgTable(
+  "invoices",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    clientId: varchar("client_id", { length: 64 })
+      .notNull()
+      .references(() => clients.id),
+    dealId: varchar("deal_id", { length: 64 }).references(() => deals.id),
+    number: varchar("number", { length: 64 }).notNull(),
+    amountDue: numeric("amount_due", { precision: 12, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("USD"),
+    dueDate: timestamp("due_date", { withTimezone: true }).notNull(),
+    status: varchar("status", { length: 24 }).notNull().default("draft"),
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byDueStatus: index("invoices_by_due_status_idx").on(table.dueDate, table.status),
+    byClient: index("invoices_by_client_idx").on(table.clientId),
+    byDeal: index("invoices_by_deal_idx").on(table.dealId),
+  }),
+);
+
+export const paymentSchedules = pgTable(
+  "payment_schedules",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    invoiceId: varchar("invoice_id", { length: 64 })
+      .notNull()
+      .references(() => invoices.id),
+    cadence: varchar("cadence", { length: 128 }).notNull(),
+    timezone: varchar("timezone", { length: 64 }).notNull().default("UTC"),
+    enabled: integer("enabled").notNull().default(1),
+    requireApproval: integer("require_approval").notNull().default(1),
+    nextRunAt: timestamp("next_run_at", { withTimezone: true }),
+    leaseOwner: varchar("lease_owner", { length: 128 }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byNextRunEnabled: index("payment_schedules_by_next_run_enabled_idx").on(table.nextRunAt, table.enabled),
+    byInvoice: index("payment_schedules_by_invoice_idx").on(table.invoiceId),
+  }),
+);
+
+export const approvals = pgTable(
+  "approvals",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    actionType: varchar("action_type", { length: 64 }).notNull(),
+    resourceId: varchar("resource_id", { length: 64 }).notNull(),
+    status: varchar("status", { length: 24 }).notNull().default("pending"),
+    payload: text("payload").notNull(),
+    approvedBy: text("approved_by"),
+    rejectedReason: text("rejected_reason"),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byStatus: index("approvals_by_status_idx").on(table.status),
+  }),
+);
+
+export const paymentReminders = pgTable(
+  "payment_reminders",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    scheduleId: varchar("schedule_id", { length: 64 })
+      .notNull()
+      .references(() => paymentSchedules.id),
+    invoiceId: varchar("invoice_id", { length: 64 })
+      .notNull()
+      .references(() => invoices.id),
+    clientId: varchar("client_id", { length: 64 })
+      .notNull()
+      .references(() => clients.id),
+    status: varchar("status", { length: 24 }).notNull().default("queued"),
+    channel: varchar("channel", { length: 24 }).notNull().default("email"),
+    reminderType: varchar("reminder_type", { length: 24 }).notNull().default("upcoming"),
+    approvalId: varchar("approval_id", { length: 64 }).references(() => approvals.id),
+    providerMessageId: text("provider_message_id"),
+    providerStatus: text("provider_status"),
+    retries: integer("retries").notNull().default(0),
+    lastError: text("last_error"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byStatusCreated: index("payment_reminders_by_status_created_idx").on(table.status, table.createdAt),
+    byInvoice: index("payment_reminders_by_invoice_idx").on(table.invoiceId),
+    bySchedule: index("payment_reminders_by_schedule_idx").on(table.scheduleId),
+  }),
+);
+
+export const auditLogs = pgTable(
+  "audit_logs",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    actor: text("actor").notNull(),
+    action: varchar("action", { length: 64 }).notNull(),
+    entityType: varchar("entity_type", { length: 64 }).notNull(),
+    entityId: varchar("entity_id", { length: 64 }).notNull(),
+    metadata: text("metadata"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byEntity: index("audit_logs_by_entity_idx").on(table.entityType, table.entityId),
+    byAction: index("audit_logs_by_action_idx").on(table.action),
+  }),
+);

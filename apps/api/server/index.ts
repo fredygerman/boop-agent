@@ -12,20 +12,33 @@ import { createComposioRouter } from "./composio-routes.js";
 import { preloadLocalModel } from "./embeddings.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
 import {
+  createClient,
+  createDeal,
+  createInvoice,
   countMemoriesByTier,
   createAutomation,
+  createPaymentSchedule,
   deleteAutomation,
   getMemoryGraph,
   getSettings,
   hybridRecallMemories,
+  listApprovals,
   listAgentLogs,
   listAgents,
   listAutomationRuns,
   listAutomations,
+  listClients,
+  listDeals,
   listEvents,
+  listInvoices,
   listMemories,
+  listPaymentReminders,
   recentMessages,
+  resolveApproval,
   setSetting,
+  updateClient,
+  updateDeal,
+  updateInvoice,
   updateAutomation,
 } from "./store.js";
 
@@ -172,6 +185,130 @@ async function main() {
 
   app.get("/api/memory/graph", async (_req, res) => {
     res.json(await getMemoryGraph(500));
+  });
+
+  app.get("/api/clients", async (_req, res) => {
+    res.json(await listClients(500));
+  });
+
+  app.post("/api/clients", async (req, res) => {
+    const row = await createClient({
+      name: String(req.body?.name || "").trim(),
+      email: req.body?.email ? String(req.body.email) : undefined,
+      phone: req.body?.phone ? String(req.body.phone) : undefined,
+      status: req.body?.status ? String(req.body.status) : "active",
+      notes: req.body?.notes ? String(req.body.notes) : undefined,
+    });
+    res.status(201).json(row);
+  });
+
+  app.patch("/api/clients/:id", async (req, res) => {
+    const row = await updateClient(req.params.id, req.body ?? {});
+    if (!row) {
+      res.status(404).json({ error: "client not found" });
+      return;
+    }
+    res.json(row);
+  });
+
+  app.get("/api/deals", async (_req, res) => {
+    res.json(await listDeals(500));
+  });
+
+  app.post("/api/deals", async (req, res) => {
+    const row = await createDeal({
+      clientId: String(req.body?.clientId || ""),
+      title: String(req.body?.title || ""),
+      stage: req.body?.stage ? String(req.body.stage) : undefined,
+      owner: req.body?.owner ? String(req.body.owner) : undefined,
+      amount: req.body?.amount !== undefined ? Number(req.body.amount) : undefined,
+      currency: req.body?.currency ? String(req.body.currency) : undefined,
+      notes: req.body?.notes ? String(req.body.notes) : undefined,
+    });
+    res.status(201).json(row);
+  });
+
+  app.patch("/api/deals/:id", async (req, res) => {
+    const row = await updateDeal(req.params.id, req.body ?? {});
+    if (!row) {
+      res.status(404).json({ error: "deal not found" });
+      return;
+    }
+    res.json(row);
+  });
+
+  app.get("/api/invoices", async (_req, res) => {
+    res.json(await listInvoices(500));
+  });
+
+  app.post("/api/invoices", async (req, res) => {
+    const row = await createInvoice({
+      clientId: String(req.body?.clientId || ""),
+      dealId: req.body?.dealId ? String(req.body.dealId) : undefined,
+      number: String(req.body?.number || ""),
+      amountDue: Number(req.body?.amountDue || 0),
+      currency: req.body?.currency ? String(req.body.currency) : "USD",
+      dueDate: String(req.body?.dueDate || new Date().toISOString()),
+      status: req.body?.status ? String(req.body.status) : "draft",
+      notes: req.body?.notes ? String(req.body.notes) : undefined,
+    });
+    res.status(201).json(row);
+  });
+
+  app.patch("/api/invoices/:id", async (req, res) => {
+    try {
+      const row = await updateInvoice(req.params.id, req.body ?? {});
+      if (!row) {
+        res.status(404).json({ error: "invoice not found" });
+        return;
+      }
+      res.json(row);
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  app.post("/api/invoices/:id/schedule-reminders", async (req, res) => {
+    const row = await createPaymentSchedule({
+      invoiceId: req.params.id,
+      cadence: String(req.body?.cadence || "0 9 * * *"),
+      timezone: req.body?.timezone ? String(req.body.timezone) : "UTC",
+      enabled: req.body?.enabled !== false,
+      requireApproval: req.body?.requireApproval !== false,
+    });
+    res.status(201).json(row);
+  });
+
+  app.get("/api/payments/reminders", async (_req, res) => {
+    const [reminders, approvals] = await Promise.all([listPaymentReminders(500), listApprovals(200)]);
+    res.json({ reminders, approvals });
+  });
+
+  app.post("/api/approvals/:id/approve", async (req, res) => {
+    const row = await resolveApproval({
+      approvalId: req.params.id,
+      approved: true,
+      actor: req.body?.actor ? String(req.body.actor) : "dashboard-user",
+    });
+    if (!row) {
+      res.status(404).json({ error: "approval not found" });
+      return;
+    }
+    res.json(row);
+  });
+
+  app.post("/api/approvals/:id/reject", async (req, res) => {
+    const row = await resolveApproval({
+      approvalId: req.params.id,
+      approved: false,
+      actor: req.body?.actor ? String(req.body.actor) : "dashboard-user",
+      reason: req.body?.reason ? String(req.body.reason) : "rejected",
+    });
+    if (!row) {
+      res.status(404).json({ error: "approval not found" });
+      return;
+    }
+    res.json(row);
   });
 
   app.post("/chat", async (req, res) => {
