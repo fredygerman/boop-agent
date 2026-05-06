@@ -2,6 +2,7 @@ import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod";
 import { createMemoryMcp } from "./memory/tools.js";
 import { availableIntegrations, spawnExecutionAgent } from "./execution-agent.js";
+import { createDraftDecisionMcp } from "./draft-tools.js";
 import { createSelfMcp } from "./self-tools.js";
 import { getRuntimeModel } from "./runtime-config.js";
 import { broadcast } from "./broadcast.js";
@@ -192,6 +193,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
   });
 
   const memoryServer = createMemoryMcp(opts.conversationId);
+  const draftDecisionServer = createDraftDecisionMcp(opts.conversationId);
   const selfServer = createSelfMcp();
 
   const ackServer = createSdkMcpServer({
@@ -306,6 +308,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
         mcpServers: {
           "boop-memory": memoryServer,
           "boop-spawn": spawnServer,
+          "boop-draft-decisions": draftDecisionServer,
           "boop-ack": ackServer,
           "boop-self": selfServer,
         },
@@ -313,6 +316,9 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
           "mcp__boop-memory__write_memory",
           "mcp__boop-memory__recall",
           "mcp__boop-spawn__spawn_agent",
+          "mcp__boop-draft-decisions__list_drafts",
+          "mcp__boop-draft-decisions__send_draft",
+          "mcp__boop-draft-decisions__reject_draft",
           "mcp__boop-ack__send_ack",
           "mcp__boop-self__get_config",
           "mcp__boop-self__set_model",

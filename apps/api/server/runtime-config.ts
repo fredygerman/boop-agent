@@ -1,4 +1,6 @@
+import { clearSetting, getSetting, setSetting } from "./store.js";
 let overrideModel: string | null = null;
+const MODEL_KEY = "model";
 
 // User-friendly aliases the agent can pass through from iMessage. Resolved to
 // canonical Anthropic model IDs before being handed to the SDK.
@@ -28,13 +30,17 @@ function envFallback(): string {
 }
 
 export async function getRuntimeModel(): Promise<string> {
-  return overrideModel ?? envFallback();
+  const stored = await getSetting(MODEL_KEY);
+  const normalized = stored && KNOWN_MODELS.has(stored) ? stored : null;
+  return overrideModel ?? normalized ?? envFallback();
 }
 
 export async function setRuntimeModel(model: string): Promise<void> {
   overrideModel = model;
+  await setSetting(MODEL_KEY, model);
 }
 
 export async function clearRuntimeModel(): Promise<void> {
   overrideModel = null;
+  await clearSetting(MODEL_KEY);
 }

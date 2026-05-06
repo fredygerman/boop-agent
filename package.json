@@ -20,7 +20,9 @@
     "db:smoke": "pnpm --filter @boop/db db:smoke",
     "setup": "pnpm --filter @boop/api setup",
     "sendblue:sync": "pnpm --filter @boop/api sendblue:sync",
-    "sendblue:webhook": "pnpm --filter @boop/api sendblue:webhook"
+    "sendblue:webhook": "pnpm --filter @boop/api sendblue:webhook",
+    "worker:dev": "pnpm --filter @boop/worker dev",
+    "worker:start": "pnpm --filter @boop/worker start"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

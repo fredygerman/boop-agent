@@ -1,4 +1,6 @@
+import { clearSetting, getSetting, setSetting } from "./store.js";
 let storedTimezone: string | null = null;
+const TZ_KEY = "user_timezone";
 
 // Lazily computed set of valid IANA timezone IDs the runtime knows about.
 // Node 18+ ships Intl.supportedValuesOf("timeZone").
@@ -112,7 +114,9 @@ function envFallback(): string {
 // know "did the user explicitly tell us their timezone?" — e.g. before
 // asking them.
 export async function getStoredUserTimezone(): Promise<string | null> {
-  return storedTimezone && isValidTimezone(storedTimezone) ? storedTimezone : null;
+  if (storedTimezone && isValidTimezone(storedTimezone)) return storedTimezone;
+  const stored = await getSetting(TZ_KEY);
+  return stored && isValidTimezone(stored) ? stored : null;
 }
 
 // Returns the user's timezone, falling back to the server's local zone if
@@ -124,10 +128,12 @@ export async function getUserTimezone(): Promise<string> {
 
 export async function setUserTimezone(tz: string): Promise<void> {
   storedTimezone = tz;
+  await setSetting(TZ_KEY, tz);
 }
 
 export async function clearUserTimezone(): Promise<void> {
   storedTimezone = null;
+  await clearSetting(TZ_KEY);
 }
 
 // Render the current moment in the user's timezone, plus a few useful

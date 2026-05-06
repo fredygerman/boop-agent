@@ -97,6 +97,35 @@ export const sendblueDedup = pgTable(
   }),
 );
 
+export const settings = pgTable(
+  "settings",
+  {
+    key: varchar("key", { length: 128 }).primaryKey(),
+    value: text("value").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byKey: index("settings_by_key_idx").on(table.key),
+  }),
+);
+
+export const drafts = pgTable(
+  "drafts",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    conversationId: varchar("conversation_id", { length: 64 }).notNull(),
+    kind: varchar("kind", { length: 64 }).notNull(),
+    summary: text("summary").notNull(),
+    payload: text("payload").notNull(),
+    status: varchar("status", { length: 24 }).notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (table) => ({
+    byConversationStatus: index("drafts_by_conversation_status_idx").on(table.conversationId, table.status),
+  }),
+);
+
 export const memories = pgTable(
   "memories",
   {
@@ -128,5 +157,48 @@ export const memoryEmbeddings = pgTable(
     ivfflatIdx: index("memory_embeddings_ivfflat_idx")
       .using("ivfflat", sql`(embedding::vector(1024)) vector_cosine_ops`)
       .with({ lists: "100" }),
+  }),
+);
+
+export const automations = pgTable(
+  "automations",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    name: text("name").notNull(),
+    task: text("task").notNull(),
+    integrations: text("integrations").notNull().default("[]"),
+    schedule: varchar("schedule", { length: 128 }).notNull(),
+    timezone: varchar("timezone", { length: 64 }).notNull(),
+    enabled: integer("enabled").notNull().default(1),
+    nextRunAt: timestamp("next_run_at", { withTimezone: true }),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    notifyConversationId: varchar("notify_conversation_id", { length: 64 }),
+    leaseOwner: varchar("lease_owner", { length: 128 }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byEnabledNextRun: index("automations_by_enabled_next_run_idx").on(table.enabled, table.nextRunAt),
+  }),
+);
+
+export const automationRuns = pgTable(
+  "automation_runs",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    automationId: varchar("automation_id", { length: 64 })
+      .notNull()
+      .references(() => automations.id),
+    status: varchar("status", { length: 24 }).notNull(),
+    result: text("result"),
+    error: text("error"),
+    agentId: varchar("agent_id", { length: 64 }),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => ({
+    byAutomation: index("automation_runs_by_automation_idx").on(table.automationId),
+    byStarted: index("automation_runs_by_started_idx").on(table.startedAt),
   }),
 );

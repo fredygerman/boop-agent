@@ -11,24 +11,32 @@ import { cancelAgent, retryAgent } from "./execution-agent.js";
 import { createComposioRouter } from "./composio-routes.js";
 import { preloadLocalModel } from "./embeddings.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
-import { listAgentLogs, listAgents, recentMessages } from "./store.js";
+import {
+  countMemoriesByTier,
+  createAutomation,
+  deleteAutomation,
+  getMemoryGraph,
+  getSettings,
+  hybridRecallMemories,
+  listAgentLogs,
+  listAgents,
+  listAutomationRuns,
+  listAutomations,
+  listEvents,
+  listMemories,
+  recentMessages,
+  setSetting,
+  updateAutomation,
+} from "./store.js";
 
 async function main() {
-  // Phase 1A contract: startup must fail fast when required infra env vars are missing.
   validateRuntimeEnvOrThrow();
 
   await loadIntegrations();
-  // No-op when a paid embedding key is set; otherwise downloads/loads the
-  // local BGE-large model in the background so the first user-facing
-  // recall() doesn't pay the model-load cost.
   preloadLocalModel();
 
   const app = express();
   app.use(cors());
-  // Composio webhook receiver must read raw bytes for HMAC verification, so
-  // its body parser is mounted BEFORE the global express.json. Without this
-  // ordering the JSON parser consumes the stream first and the raw buffer
-  // arrives empty.
   app.use("/composio/webhook", express.raw({ type: "application/json", limit: "2mb" }));
   app.use(express.json({ limit: "2mb" }));
 
@@ -74,17 +82,98 @@ async function main() {
 
   app.get("/api/dashboard/summary", async (req, res) => {
     const conversationId = String(req.query.conversationId || "sms:default");
-    const messages = await recentMessages(conversationId, 20);
-    const agents = await listAgents(100);
+    const [messages, agents, memoryCounts] = await Promise.all([
+      recentMessages(conversationId, 20),
+      listAgents(100),
+      countMemoriesByTier(),
+    ]);
     res.json({
       messageCount: messages.length,
       activeAgentCount: agents.filter((a) => a.status === "running" || a.status === "spawned").length,
+      memoryCounts,
       latestMessages: messages,
       latestAgents: agents.slice(0, 20).map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") })),
     });
   });
 
-  // Chat endpoint for local testing and the debug dashboard
+  app.get("/api/automations", async (_req, res) => {
+    res.json(await listAutomations(300));
+  });
+
+  app.post("/api/automations", async (req, res) => {
+    const created = await createAutomation({
+      name: String(req.body?.name || "Untitled automation"),
+      task: String(req.body?.task || ""),
+      schedule: String(req.body?.schedule || "0 9 * * *"),
+      integrations: Array.isArray(req.body?.integrations) ? req.body.integrations.map(String) : [],
+      timezone: req.body?.timezone ? String(req.body.timezone) : "UTC",
+      enabled: req.body?.enabled !== false,
+      notifyConversationId: req.body?.notifyConversationId ? String(req.body.notifyConversationId) : undefined,
+    });
+    res.status(201).json(created);
+  });
+
+  app.patch("/api/automations/:id", async (req, res) => {
+    const updated = await updateAutomation(req.params.id, req.body ?? {});
+    if (!updated) {
+      res.status(404).json({ error: "automation not found" });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete("/api/automations/:id", async (req, res) => {
+    await deleteAutomation(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/automations/runs", async (_req, res) => {
+    res.json(await listAutomationRuns(500));
+  });
+
+  app.get("/api/events", async (_req, res) => {
+    res.json(await listEvents(500));
+  });
+
+  app.get("/api/settings", async (_req, res) => {
+    const map = await getSettings();
+    res.json({
+      model: map["runtime.model"] ?? null,
+      timezone: map["runtime.timezone"] ?? null,
+      toggles: {
+        automationsEnabled: map["toggle.automationsEnabled"] !== "false",
+        memoryWriteEnabled: map["toggle.memoryWriteEnabled"] !== "false",
+      },
+      raw: map,
+    });
+  });
+
+  app.patch("/api/settings", async (req, res) => {
+    const body = req.body ?? {};
+    if (body.model !== undefined) await setSetting("runtime.model", String(body.model));
+    if (body.timezone !== undefined) await setSetting("runtime.timezone", String(body.timezone));
+    if (body.toggles?.automationsEnabled !== undefined) {
+      await setSetting("toggle.automationsEnabled", String(Boolean(body.toggles.automationsEnabled)));
+    }
+    if (body.toggles?.memoryWriteEnabled !== undefined) {
+      await setSetting("toggle.memoryWriteEnabled", String(Boolean(body.toggles.memoryWriteEnabled)));
+    }
+    res.json({ ok: true });
+  });
+
+  app.get("/api/memory", async (req, res) => {
+    const query = req.query.q ? String(req.query.q) : "";
+    if (query) {
+      res.json(await hybridRecallMemories(query, 50));
+      return;
+    }
+    res.json(await listMemories(500));
+  });
+
+  app.get("/api/memory/graph", async (_req, res) => {
+    res.json(await getMemoryGraph(500));
+  });
+
   app.post("/chat", async (req, res) => {
     const { conversationId, content } = req.body ?? {};
     if (!conversationId || !content) {
