@@ -819,6 +819,122 @@ export async function listApprovals(limit = 300) {
   return db.select().from(approvals).orderBy(desc(approvals.createdAt)).limit(limit);
 }
 
+type PageParams = {
+  page?: number;
+  pageSize?: number;
+};
+
+export async function listApprovalsPage(input: PageParams & { status?: string; consumed?: string; search?: string }) {
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
+  const offset = (page - 1) * pageSize;
+
+  const predicates: any[] = [];
+  if (input.status) predicates.push(eq(approvals.status, input.status));
+  if (input.consumed === "yes") predicates.push(sql`${approvals.consumedAt} is not null`);
+  if (input.consumed === "no") predicates.push(sql`${approvals.consumedAt} is null`);
+  if (input.search) predicates.push(or(ilike(approvals.actionType, `%${input.search}%`), ilike(approvals.resourceId, `%${input.search}%`)));
+
+  const where = predicates.length ? and(...predicates) : undefined;
+  const rows = await db
+    .select()
+    .from(approvals)
+    .where(where)
+    .orderBy(desc(approvals.createdAt))
+    .limit(pageSize)
+    .offset(offset);
+  const countRows = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(approvals)
+    .where(where);
+
+  const total = countRows[0]?.count ?? 0;
+  return {
+    data: rows,
+    meta: {
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    },
+  };
+}
+
+export async function listPaymentRemindersPage(input: PageParams & { status?: string; search?: string }) {
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
+  const offset = (page - 1) * pageSize;
+
+  const predicates: any[] = [];
+  if (input.status) predicates.push(eq(paymentReminders.status, input.status));
+  if (input.search) predicates.push(or(ilike(paymentReminders.reminderType, `%${input.search}%`), ilike(paymentReminders.invoiceId, `%${input.search}%`)));
+  const where = predicates.length ? and(...predicates) : undefined;
+
+  const rows = await db
+    .select()
+    .from(paymentReminders)
+    .where(where)
+    .orderBy(desc(paymentReminders.createdAt))
+    .limit(pageSize)
+    .offset(offset);
+  const countRows = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(paymentReminders)
+    .where(where);
+  const total = countRows[0]?.count ?? 0;
+
+  return {
+    data: rows,
+    meta: {
+      page,
+      pageSize,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    },
+  };
+}
+
+export async function getFinanceReport(input: { agingAsOf?: string }) {
+  const now = input.agingAsOf ? new Date(input.agingAsOf) : new Date();
+  const invoiceRows = await db.select().from(invoices);
+  const reminderRows = await db.select().from(paymentReminders);
+
+  let overdueCount = 0;
+  let dueSoonCount = 0;
+  const aging = {
+    current: 0,
+    days_1_30: 0,
+    days_31_60: 0,
+    days_61_90: 0,
+    days_90_plus: 0,
+  };
+
+  for (const invoice of invoiceRows) {
+    if (invoice.status === "paid" || invoice.status === "cancelled") continue;
+    const diffDays = Math.floor((now.getTime() - invoice.dueDate.getTime()) / 86_400_000);
+    if (diffDays > 0) overdueCount += 1;
+    if (diffDays <= 0 && diffDays >= -7) dueSoonCount += 1;
+    if (diffDays <= 0) aging.current += 1;
+    else if (diffDays <= 30) aging.days_1_30 += 1;
+    else if (diffDays <= 60) aging.days_31_60 += 1;
+    else if (diffDays <= 90) aging.days_61_90 += 1;
+    else aging.days_90_plus += 1;
+  }
+
+  const sent = reminderRows.filter((r) => r.status === "sent").length;
+  const failed = reminderRows.filter((r) => r.status === "failed").length;
+  const deliveryRate = sent + failed > 0 ? sent / (sent + failed) : 0;
+
+  return {
+    overdueCount,
+    dueSoonCount,
+    reminderDeliveryRate: deliveryRate,
+    reminderSent: sent,
+    reminderFailed: failed,
+    aging,
+  };
+}
+
 export async function createApproval(input: { actionType: string; resourceId: string; payload: unknown }) {
   const rowId = id("appr");
   await db.insert(approvals).values({

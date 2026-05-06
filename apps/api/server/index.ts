@@ -20,9 +20,10 @@ import {
   createPaymentSchedule,
   deleteAutomation,
   getMemoryGraph,
+  getFinanceReport,
   getSettings,
   hybridRecallMemories,
-  listApprovals,
+  listApprovalsPage,
   listAgentLogs,
   listAgents,
   listAutomationRuns,
@@ -32,7 +33,7 @@ import {
   listEvents,
   listInvoices,
   listMemories,
-  listPaymentReminders,
+  listPaymentRemindersPage,
   recentMessages,
   resolveApproval,
   setSetting,
@@ -280,8 +281,24 @@ async function main() {
   });
 
   app.get("/api/payments/reminders", async (_req, res) => {
-    const [reminders, approvals] = await Promise.all([listPaymentReminders(500), listApprovals(200)]);
+    const page = Number(_req.query.page || 1);
+    const pageSize = Number(_req.query.pageSize || 20);
+    const status = _req.query.status ? String(_req.query.status) : undefined;
+    const search = _req.query.search ? String(_req.query.search) : undefined;
+    const approvalStatus = _req.query.approvalStatus ? String(_req.query.approvalStatus) : undefined;
+    const consumed = _req.query.consumed ? String(_req.query.consumed) : undefined;
+    const [reminders, approvals] = await Promise.all([
+      listPaymentRemindersPage({ page, pageSize, status, search }),
+      listApprovalsPage({ page, pageSize, status: approvalStatus, consumed, search }),
+    ]);
     res.json({ reminders, approvals });
+  });
+
+  app.get("/api/reports/finance", async (req, res) => {
+    const report = await getFinanceReport({
+      agingAsOf: req.query.agingAsOf ? String(req.query.agingAsOf) : undefined,
+    });
+    res.json(report);
   });
 
   app.post("/api/approvals/:id/approve", async (req, res) => {

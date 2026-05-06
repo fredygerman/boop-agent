@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useSocket } from "./lib/useSocket.js";
 import MemoryGraphView from "./components/MemoryGraphView.js";
 import { ConnectionsPanel } from "./components/ConnectionsPanel.js";
+import { RemindersApprovalsPanel } from "./components/dashboard/reminders-approvals-panel.js";
+import { FinanceReportsPanel } from "./components/dashboard/finance-reports-panel.js";
 
 type Tab =
   | "overview"
@@ -10,6 +12,7 @@ type Tab =
   | "settings"
   | "memory"
   | "finance"
+  | "reports"
   | "reminders"
   | "connections";
 
@@ -33,13 +36,11 @@ export function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [reminderBundle, setReminderBundle] = useState<{ reminders: any[]; approvals: any[] }>({ reminders: [], approvals: [] });
 
   const [newAuto, setNewAuto] = useState({ name: "", task: "", schedule: "0 9 * * *", timezone: "UTC" });
   const [newClient, setNewClient] = useState({ name: "", email: "", phone: "" });
   const [newDeal, setNewDeal] = useState({ clientId: "", title: "", stage: "lead", amount: "0", currency: "USD" });
   const [newInvoice, setNewInvoice] = useState({ clientId: "", dealId: "", number: "", amountDue: "0", currency: "USD", dueDate: new Date().toISOString().slice(0, 16) });
-  const [scheduleForm, setScheduleForm] = useState({ invoiceId: "", cadence: "0 9 * * *", timezone: "UTC", requireApproval: true });
 
   const { connected } = useSocket((evt) => {
     if (evt.event === "agent_spawned" || evt.event === "agent_done" || evt.event === "assistant_message") {
@@ -66,12 +67,10 @@ export function App() {
     void refreshSettings();
     void refreshMemory();
     void refreshFinance();
-    void refreshReminders();
     const t = setInterval(() => {
       void refreshOverview();
       if (tab === "automations") void refreshAutomations();
       if (tab === "events") void refreshEvents();
-      if (tab === "reminders") void refreshReminders();
     }, 5000);
     return () => clearInterval(t);
   }, [tab]);
@@ -84,10 +83,6 @@ export function App() {
   async function refreshFinance() {
     const [cRes, dRes, iRes] = await Promise.all([fetch("/api/clients"), fetch("/api/deals"), fetch("/api/invoices")]);
     setClients(await cRes.json()); setDeals(await dRes.json()); setInvoices(await iRes.json());
-  }
-  async function refreshReminders() {
-    const res = await fetch("/api/payments/reminders");
-    setReminderBundle(await res.json());
   }
 
   async function createAutomation() { await fetch("/api/automations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(newAuto) }); setNewAuto({ name: "", task: "", schedule: "0 9 * * *", timezone: "UTC" }); await refreshAutomations(); }
@@ -110,26 +105,13 @@ export function App() {
     setNewInvoice({ clientId: "", dealId: "", number: "", amountDue: "0", currency: "USD", dueDate: new Date().toISOString().slice(0, 16) });
     await refreshFinance();
   }
-  async function scheduleReminder() {
-    if (!scheduleForm.invoiceId) return;
-    await fetch(`/api/invoices/${scheduleForm.invoiceId}/schedule-reminders`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cadence: scheduleForm.cadence, timezone: scheduleForm.timezone, requireApproval: scheduleForm.requireApproval }),
-    });
-    await refreshReminders();
-  }
   async function updateInvoiceStatus(id: string, status: string) {
     await fetch(`/api/invoices/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) });
     await refreshFinance();
   }
-  async function resolveApproval(id: string, approved: boolean) {
-    await fetch(`/api/approvals/${id}/${approved ? "approve" : "reject"}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ actor: "dashboard-user" }) });
-    await refreshReminders();
-  }
 
   const isDark = theme === "dark";
-  const tabs: Tab[] = ["overview", "finance", "reminders", "automations", "events", "settings", "memory", "connections"];
+  const tabs: Tab[] = ["overview", "finance", "reports", "reminders", "automations", "events", "settings", "memory", "connections"];
 
   return (
     <div className={isDark ? "min-h-screen bg-slate-950 text-slate-100" : "min-h-screen bg-slate-50 text-slate-900"}>
@@ -158,10 +140,9 @@ export function App() {
           </div>
         </div>}
 
-        {tab === "reminders" && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h3 className="font-medium mb-2">Schedule Reminder</h3><div className="space-y-2"><select className="w-full border rounded px-2 py-1 bg-transparent" value={scheduleForm.invoiceId} onChange={(e) => setScheduleForm((s) => ({ ...s, invoiceId: e.target.value }))}><option value="">Select Invoice</option>{invoices.map((i) => <option key={i.id} value={i.id}>{i.number} ({i.status})</option>)}</select><input className="w-full border rounded px-2 py-1 bg-transparent" value={scheduleForm.cadence} onChange={(e) => setScheduleForm((s) => ({ ...s, cadence: e.target.value }))} /><label className="text-sm flex items-center gap-2"><input type="checkbox" checked={scheduleForm.requireApproval} onChange={(e) => setScheduleForm((s) => ({ ...s, requireApproval: e.target.checked }))} /> Require Approval</label><button className="px-3 py-1 border rounded" onClick={scheduleReminder}>Create Schedule</button></div><h3 className="font-medium mt-4 mb-2">Reminders</h3><div className="space-y-2 max-h-[300px] overflow-auto">{(reminderBundle.reminders ?? []).map((r) => <div key={r.id} className={isDark ? "text-sm border-b border-slate-800 pb-2" : "text-sm border-b border-slate-200 pb-2"}>{r.status} · {r.reminderType}<div className="text-xs opacity-70">{r.providerStatus || r.lastError || "pending"}</div></div>)}</div></section>
-          <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h3 className="font-medium mb-2">Approvals</h3><div className="space-y-2 max-h-[520px] overflow-auto">{(reminderBundle.approvals ?? []).map((a) => <div key={a.id} className={isDark ? "text-sm border-b border-slate-800 pb-2" : "text-sm border-b border-slate-200 pb-2"}><div>{a.actionType}</div><div className="text-xs opacity-70">{a.status} · {a.resourceId}</div>{a.status === "pending" && <div className="mt-1 flex gap-2"><button className="px-2 py-0.5 border rounded text-xs" onClick={() => resolveApproval(a.id, true)}>Approve</button><button className="px-2 py-0.5 border rounded text-xs" onClick={() => resolveApproval(a.id, false)}>Reject</button></div>}</div>)}</div></section>
-        </div>}
+        {tab === "reports" && <FinanceReportsPanel isDark={isDark} invoices={invoices} />}
+
+        {tab === "reminders" && <RemindersApprovalsPanel isDark={isDark} />}
 
         {tab === "automations" && <div className="grid grid-cols-1 lg:grid-cols-2 gap-4"><section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h2 className="font-medium mb-2">Create Automation</h2><div className="space-y-2"><input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Name" value={newAuto.name} onChange={(e) => setNewAuto((s) => ({ ...s, name: e.target.value }))} /><textarea className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Task" value={newAuto.task} onChange={(e) => setNewAuto((s) => ({ ...s, task: e.target.value }))} /><input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Cron (m h dom mon dow)" value={newAuto.schedule} onChange={(e) => setNewAuto((s) => ({ ...s, schedule: e.target.value }))} /><input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Timezone" value={newAuto.timezone} onChange={(e) => setNewAuto((s) => ({ ...s, timezone: e.target.value }))} /><button className="px-3 py-1 border rounded" onClick={createAutomation}>Create</button></div></section><section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}><h2 className="font-medium mb-2">Automations</h2><div className="space-y-2 max-h-[360px] overflow-auto">{automations.map((a) => <div key={a.id} className={isDark ? "border border-slate-700 rounded p-2 text-sm" : "border border-slate-300 rounded p-2 text-sm"}><div className="font-medium">{a.name}</div><div className="text-xs opacity-80">{a.schedule} · {a.timezone}</div><div className="text-xs">{a.task}</div><div className="mt-2 flex gap-2"><button className="px-2 py-1 border rounded text-xs" onClick={() => patchAutomation(a.id, { enabled: !a.enabled })}>{a.enabled ? "Disable" : "Enable"}</button><button className="px-2 py-1 border rounded text-xs" onClick={() => removeAutomation(a.id)}>Delete</button></div></div>)}</div><h3 className="font-medium mt-4 mb-2">Recent Runs</h3><div className="space-y-2 max-h-[220px] overflow-auto">{runs.slice(0, 20).map((r) => <div key={r.id} className={isDark ? "text-xs border-b border-slate-800 pb-2" : "text-xs border-b border-slate-200 pb-2"}>{r.status} · {r.automationId} · {r.startedAt}</div>)}</div></section></div>}
 
