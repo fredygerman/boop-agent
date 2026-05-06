@@ -1,11 +1,10 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { api } from "../convex/_generated/api.js";
-import { convex } from "./convex-client.js";
 import { broadcast } from "./broadcast.js";
 import { buildMcpServersForIntegrations, listIntegrations } from "./integrations/registry.js";
 import { createDraftStagingMcp } from "./draft-tools.js";
 import { aggregateUsageFromResult, EMPTY_USAGE, type UsageTotals } from "./usage.js";
 import { getRuntimeModel } from "./runtime-config.js";
+import { addAgentLog, createAgent, getAgent, recordUsage, updateAgent } from "./store.js";
 
 const running = new Map<string, AbortController>();
 
@@ -104,7 +103,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
   );
   const agentStart = Date.now();
 
-  await convex.mutation(api.agents.create, {
+  await createAgent({
     agentId,
     conversationId: opts.conversationId,
     name,
@@ -113,7 +112,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
   });
   broadcast("agent_spawned", { agentId, name, task: opts.task });
 
-  await convex.mutation(api.agents.update, { agentId, status: "running" });
+  await updateAgent(agentId, { status: "running" });
 
   const integrationServers = await buildMcpServersForIntegrations(
     opts.integrations,
@@ -158,7 +157,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
         for (const block of msg.message.content) {
           if (block.type === "text") {
             buffer += block.text;
-            await convex.mutation(api.agents.addLog, {
+            await addAgentLog({
               agentId,
               logType: "text",
               content: block.text,
@@ -168,7 +167,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
             const accounts = extractAccounts(block.input);
             const acctSuffix = accounts.length ? ` [${accounts.join(", ")}]` : "";
             logAgent(`tool: ${toolShort}${acctSuffix}`);
-            await convex.mutation(api.agents.addLog, {
+            await addAgentLog({
               agentId,
               logType: "tool_use",
               toolName: block.name,
@@ -186,7 +185,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
                   .map((c: { type: string; text?: string }) => (c.type === "text" ? (c.text ?? "") : ""))
                   .join("")
               : String(block.content ?? "");
-            await convex.mutation(api.agents.addLog, {
+            await addAgentLog({
               agentId,
               logType: "tool_result",
               content: text.slice(0, 2000),
@@ -202,7 +201,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
   } catch (err) {
     status = abort.signal.aborted ? "cancelled" : "failed";
     errorMsg = String(err);
-    await convex.mutation(api.agents.addLog, {
+    await addAgentLog({
       agentId,
       logType: "error",
       content: errorMsg,
@@ -216,8 +215,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
     `done (${status}, ${elapsed}s, in/out tokens ${usage.inputTokens}/${usage.outputTokens}, cache r/w ${usage.cacheReadTokens}/${usage.cacheCreationTokens}, $${usage.costUsd.toFixed(4)})`,
   );
 
-  await convex.mutation(api.agents.update, {
-    agentId,
+  await updateAgent(agentId, {
     status,
     result: buffer,
     error: errorMsg,
@@ -225,11 +223,11 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
     outputTokens: usage.outputTokens,
     cacheReadTokens: usage.cacheReadTokens,
     cacheCreationTokens: usage.cacheCreationTokens,
-    costUsd: usage.costUsd,
+    costUsd: usage.costUsd as any,
   });
   // Also append to the usage log so total-cost queries cover every layer.
   if (usage.costUsd > 0 || usage.inputTokens > 0) {
-    await convex.mutation(api.usageRecords.record, {
+    await recordUsage({
       source: "execution",
       conversationId: opts.conversationId,
       agentId,
@@ -259,12 +257,12 @@ export function runningAgentIds(): string[] {
 }
 
 export async function retryAgent(agentId: string): Promise<SpawnResult | null> {
-  const existing = await convex.query(api.agents.get, { agentId });
+  const existing = await getAgent(agentId);
   if (!existing) return null;
   return await spawnExecutionAgent({
     task: existing.task,
-    integrations: existing.mcpServers,
-    conversationId: existing.conversationId,
+    integrations: JSON.parse(existing.mcpServers ?? "[]"),
+    conversationId: existing.conversationId ?? undefined,
     name: existing.name,
   });
 }

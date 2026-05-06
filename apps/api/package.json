@@ -10,7 +10,6 @@
     "preflight": "node scripts/preflight.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:server": "pnpm run preflight && tsx watch server/index.ts",
-    "dev:convex": "convex dev",
     "build": "tsc --noEmit",
     "start": "pnpm run preflight && tsx server/index.ts",
     "typecheck": "tsc --noEmit"
@@ -25,7 +24,7 @@
     "@boop/config": "workspace:*",
     "@boop/db": "workspace:*",
     "@boop/types": "workspace:*",
-    "convex": "^1.36.1",
+    "drizzle-orm": "^0.44.6",
     "cors": "^2.8.5",
     "croner": "^9.0.0",
     "dotenv": "^16.4.0",

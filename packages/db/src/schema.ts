@@ -1,4 +1,4 @@
-import { index, integer, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
+import { index, integer, numeric, pgTable, text, timestamp, varchar } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 export const conversations = pgTable("conversations", {
@@ -35,9 +35,14 @@ export const executionAgents = pgTable("execution_agents", {
   status: varchar("status", { length: 24 }).notNull(),
   result: text("result"),
   error: text("error"),
+  mcpServers: text("mcp_servers").notNull().default("[]"),
   inputTokens: integer("input_tokens").notNull().default(0),
   outputTokens: integer("output_tokens").notNull().default(0),
+  cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+  cacheCreationTokens: integer("cache_creation_tokens").notNull().default(0),
+  costUsd: numeric("cost_usd", { precision: 12, scale: 6 }).notNull().default("0"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
 });
 
 export const agentLogs = pgTable(
@@ -49,11 +54,46 @@ export const agentLogs = pgTable(
       .references(() => executionAgents.id),
     logType: varchar("log_type", { length: 32 }).notNull(),
     toolName: text("tool_name"),
+    accounts: text("accounts"),
     content: text("content").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     byAgent: index("agent_logs_by_agent_idx").on(table.agentId),
+  }),
+);
+
+export const usageRecords = pgTable(
+  "usage_records",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    source: varchar("source", { length: 64 }).notNull(),
+    conversationId: varchar("conversation_id", { length: 64 }),
+    turnId: varchar("turn_id", { length: 64 }),
+    agentId: varchar("agent_id", { length: 64 }),
+    model: varchar("model", { length: 128 }).notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+    cacheCreationTokens: integer("cache_creation_tokens").notNull().default(0),
+    costUsd: numeric("cost_usd", { precision: 12, scale: 6 }).notNull().default("0"),
+    durationMs: integer("duration_ms").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byConversation: index("usage_records_by_conversation_idx").on(table.conversationId),
+    byAgent: index("usage_records_by_agent_idx").on(table.agentId),
+  }),
+);
+
+export const sendblueDedup = pgTable(
+  "sendblue_dedup",
+  {
+    handle: varchar("handle", { length: 255 }).primaryKey(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byHandle: index("sendblue_dedup_by_handle_idx").on(table.handle),
   }),
 );
 

@@ -1,17 +1,13 @@
 import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { api } from "../convex/_generated/api.js";
-import { convex } from "./convex-client.js";
 import { createMemoryMcp } from "./memory/tools.js";
-import { extractAndStore } from "./memory/extract.js";
 import { availableIntegrations, spawnExecutionAgent } from "./execution-agent.js";
-import { createAutomationMcp } from "./automation-tools.js";
-import { createDraftDecisionMcp } from "./draft-tools.js";
 import { createSelfMcp } from "./self-tools.js";
 import { getRuntimeModel } from "./runtime-config.js";
 import { broadcast } from "./broadcast.js";
 import { sendImessage } from "./sendblue.js";
 import { aggregateUsageFromResult, EMPTY_USAGE, type UsageTotals } from "./usage.js";
+import { recentMessages, recordUsage, saveMessage } from "./store.js";
 
 const INTERACTION_SYSTEM = `You are Boop, a personal agent the user texts from iMessage.
 
@@ -184,7 +180,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
   const integrations = availableIntegrations();
 
   const inboundRole = opts.kind === "proactive" ? "system" : "user";
-  await convex.mutation(api.messages.send, {
+  await saveMessage({
     conversationId: opts.conversationId,
     role: inboundRole,
     content: opts.content,
@@ -196,8 +192,6 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
   });
 
   const memoryServer = createMemoryMcp(opts.conversationId);
-  const automationServer = createAutomationMcp(opts.conversationId);
-  const draftDecisionServer = createDraftDecisionMcp(opts.conversationId);
   const selfServer = createSelfMcp();
 
   const ackServer = createSdkMcpServer({
@@ -226,7 +220,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
             const number = opts.conversationId.slice(4);
             await sendImessage(number, text);
           }
-          await convex.mutation(api.messages.send, {
+          await saveMessage({
             conversationId: opts.conversationId,
             role: "assistant",
             content: text,
@@ -281,10 +275,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
     ],
   });
 
-  const history = await convex.query(api.messages.recent, {
-    conversationId: opts.conversationId,
-    limit: 10,
-  });
+  const history = await recentMessages(opts.conversationId, 10);
   const historyBlock = history
     .slice(0, -1)
     .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
@@ -315,8 +306,6 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
         mcpServers: {
           "boop-memory": memoryServer,
           "boop-spawn": spawnServer,
-          "boop-automations": automationServer,
-          "boop-draft-decisions": draftDecisionServer,
           "boop-ack": ackServer,
           "boop-self": selfServer,
         },
@@ -324,13 +313,6 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
           "mcp__boop-memory__write_memory",
           "mcp__boop-memory__recall",
           "mcp__boop-spawn__spawn_agent",
-          "mcp__boop-automations__create_automation",
-          "mcp__boop-automations__list_automations",
-          "mcp__boop-automations__toggle_automation",
-          "mcp__boop-automations__delete_automation",
-          "mcp__boop-draft-decisions__list_drafts",
-          "mcp__boop-draft-decisions__send_draft",
-          "mcp__boop-draft-decisions__reject_draft",
           "mcp__boop-ack__send_ack",
           "mcp__boop-self__get_config",
           "mcp__boop-self__set_model",
@@ -407,7 +389,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
     log(
       `cost: in/out ${usage.inputTokens}/${usage.outputTokens}, cache r/w ${usage.cacheReadTokens}/${usage.cacheCreationTokens}, $${usage.costUsd.toFixed(4)}`,
     );
-    await convex.mutation(api.usageRecords.record, {
+    await recordUsage({
       source: "dispatcher",
       conversationId: opts.conversationId,
       turnId,
@@ -422,22 +404,6 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
   }
 
   broadcast("assistant_message", { conversationId: opts.conversationId, content: reply });
-
-  // Background extraction — fire-and-forget; don't block the reply.
-  // Skip on proactive turns: the "user message" is a synthetic
-  // [proactive notice] derived from email content, not something the user
-  // said. Letting extractAndStore run on it would persist email-derived
-  // facts ("Alice asked about Q4 report") as user preferences/memory — the
-  // same store the classifier reads on the next event, creating a feedback
-  // loop where surfaced emails reshape future classification.
-  if (opts.kind !== "proactive") {
-    extractAndStore({
-      conversationId: opts.conversationId,
-      userMessage: opts.content,
-      assistantReply: reply,
-      turnId,
-    }).catch((err) => console.error("[interaction] extraction error", err));
-  }
 
   return reply;
 }

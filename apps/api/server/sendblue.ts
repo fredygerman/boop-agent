@@ -1,8 +1,7 @@
 import express from "express";
-import { api } from "../convex/_generated/api.js";
-import { convex } from "./convex-client.js";
 import { handleUserMessage } from "./interaction-agent.js";
 import { broadcast } from "./broadcast.js";
+import { claimSendblueHandle, saveMessage } from "./store.js";
 
 const API_BASE = "https://api.sendblue.com/api";
 const MAX_CHUNK = 2900;
@@ -130,9 +129,7 @@ export function createSendblueRouter(): express.Router {
     }
 
     if (message_handle) {
-      const { claimed } = await convex.mutation(api.sendblueDedup.claim, {
-        handle: message_handle,
-      });
+      const claimed = await claimSendblueHandle(message_handle);
       if (!claimed) {
         res.json({ ok: true, deduped: true });
         return;
@@ -163,7 +160,7 @@ export function createSendblueRouter(): express.Router {
           `[turn ${turnTag}] → reply (${elapsed}s, ${reply.length} chars): ${JSON.stringify(replyPreview)}`,
         );
         await sendImessage(from_number, reply);
-        await convex.mutation(api.messages.send, {
+        await saveMessage({
           conversationId,
           role: "assistant",
           content: reply,

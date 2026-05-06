@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One command to run Boop locally: server + convex + debug dashboard + ngrok.
+// One command to run Boop locally: server + dashboard + optional ngrok.
 // Prefixes each child's output so you can tell who's saying what.
 
 import { spawn } from "node:child_process";
@@ -10,20 +10,6 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const repoRoot = resolve(here, "../../..");
-
-// --- preflight: Convex types must exist ----------------------------------
-if (!existsSync(resolve(root, "convex/_generated/api.js"))) {
-  console.error(`
-┌─────────────────────────────────────────────────────────────┐
-│  Convex types haven't been generated yet.                   │
-│                                                             │
-│  Run this first:                                            │
-│    npm run setup           (full interactive setup)         │
-│    npx convex dev --once   (just generate types)            │
-└─────────────────────────────────────────────────────────────┘
-`);
-  process.exit(1);
-}
 
 // --- read PORT from .env.local ------------------------------------------
 function readEnv() {
@@ -57,7 +43,6 @@ function hasBinary(name) {
 // --- color-prefixed child runner ----------------------------------------
 const C = {
   server: "\x1b[36m",
-  convex: "\x1b[35m",
   debug: "\x1b[33m",
   ngrok: "\x1b[32m",
   upstream: "\x1b[34m",
@@ -200,19 +185,13 @@ const serverChild = run(
   ["tsx", "watch", "server/index.ts"],
   /listening on :/,
 );
-const convexChild = run(
-  "convex",
-  "npx",
-  ["convex", "dev"],
-  /Convex functions ready/,
-);
 const debugChild = run(
   "debug",
   "npx",
   ["vite", "--config", "../dashboard/vite.config.ts"],
   /Local:\s+http/,
 );
-const children = [serverChild, convexChild, debugChild];
+const children = [serverChild, debugChild];
 
 let ngrokUrlReady = Promise.resolve(null);
 if (useNgrok && ngrokInstalled) {
@@ -270,11 +249,10 @@ async function autoRegisterComposioWebhook(publicUrl) {
 
 Promise.all([
   serverChild.ready,
-  convexChild.ready,
   debugChild.ready,
   ngrokUrlReady,
 ])
-  .then(async ([, , , ngrokUrl]) => {
+  .then(async ([, , ngrokUrl]) => {
     if (useNgrok && ngrokInstalled) {
       if (ngrokUrl) {
         // Only auto-register for ephemeral ngrok URLs. Reserved domains and

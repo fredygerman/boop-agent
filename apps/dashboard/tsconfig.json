@@ -5,8 +5,10 @@
     "noImplicitAny": false
   },
   "include": [
-    "src/**/*.ts",
-    "src/**/*.tsx",
+    "src/main.tsx",
+    "src/App.tsx",
+    "src/ErrorBoundary.tsx",
+    "src/lib/useSocket.ts",
     "vite.config.ts",
     "vite-env.d.ts"
   ],

@@ -1,9 +1,4 @@
-import { api } from "../convex/_generated/api.js";
-import { convex } from "./convex-client.js";
-
-const TZ_KEY = "user_timezone";
-const TZ_TTL_MS = 30 * 1000;
-let cached: { at: number; value: string | null } | null = null;
+let storedTimezone: string | null = null;
 
 // Lazily computed set of valid IANA timezone IDs the runtime knows about.
 // Node 18+ ships Intl.supportedValuesOf("timeZone").
@@ -117,16 +112,7 @@ function envFallback(): string {
 // know "did the user explicitly tell us their timezone?" — e.g. before
 // asking them.
 export async function getStoredUserTimezone(): Promise<string | null> {
-  if (cached && Date.now() - cached.at < TZ_TTL_MS) return cached.value;
-  let stored: string | null = null;
-  try {
-    stored = await convex.query(api.settings.get, { key: TZ_KEY });
-  } catch (err) {
-    console.warn("[timezone-config] settings:get failed", err);
-  }
-  const final = stored && isValidTimezone(stored) ? stored : null;
-  cached = { at: Date.now(), value: final };
-  return final;
+  return storedTimezone && isValidTimezone(storedTimezone) ? storedTimezone : null;
 }
 
 // Returns the user's timezone, falling back to the server's local zone if
@@ -137,13 +123,11 @@ export async function getUserTimezone(): Promise<string> {
 }
 
 export async function setUserTimezone(tz: string): Promise<void> {
-  await convex.mutation(api.settings.set, { key: TZ_KEY, value: tz });
-  cached = { at: Date.now(), value: tz };
+  storedTimezone = tz;
 }
 
 export async function clearUserTimezone(): Promise<void> {
-  await convex.mutation(api.settings.clear, { key: TZ_KEY });
-  cached = null;
+  storedTimezone = null;
 }
 
 // Render the current moment in the user's timezone, plus a few useful

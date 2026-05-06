@@ -7,41 +7,21 @@ import { addClient } from "./broadcast.js";
 import { createSendblueRouter } from "./sendblue.js";
 import { handleUserMessage } from "./interaction-agent.js";
 import { loadIntegrations } from "./integrations/registry.js";
-import { startCleanupLoop } from "./memory/clean.js";
-import { startAutomationLoop } from "./automations.js";
-import { startHeartbeatLoop } from "./heartbeat.js";
-import { startConsolidationLoop } from "./consolidation.js";
 import { cancelAgent, retryAgent } from "./execution-agent.js";
 import { createComposioRouter } from "./composio-routes.js";
-import { ensureProactiveWatcher } from "./proactive-email.js";
 import { preloadLocalModel } from "./embeddings.js";
-import { createMemoryRouter } from "./memory-routes.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
+import { listAgentLogs, listAgents, recentMessages } from "./store.js";
 
 async function main() {
   // Phase 1A contract: startup must fail fast when required infra env vars are missing.
   validateRuntimeEnvOrThrow();
 
   await loadIntegrations();
-  startCleanupLoop();
-  startAutomationLoop();
-  startHeartbeatLoop();
-  startConsolidationLoop();
   // No-op when a paid embedding key is set; otherwise downloads/loads the
   // local BGE-large model in the background so the first user-facing
   // recall() doesn't pay the model-load cost.
   preloadLocalModel();
-
-  // If a stable public URL is configured, register the Composio webhook +
-  // Gmail trigger now. For ngrok-based dev, scripts/dev.mjs drives the same
-  // function once the ngrok URL is known, so we skip when only the local
-  // PORT default is available.
-  const stableUrl = process.env.PUBLIC_URL;
-  if (stableUrl && !stableUrl.includes("localhost")) {
-    ensureProactiveWatcher(stableUrl).catch((err) =>
-      console.error("[proactive] startup failed", err),
-    );
-  }
 
   const app = express();
   app.use(cors());
@@ -67,24 +47,10 @@ async function main() {
 
   app.use("/sendblue", createSendblueRouter());
   app.use("/composio", createComposioRouter());
-  app.use("/memory", createMemoryRouter());
 
   app.post("/agents/:id/cancel", (req, res) => {
     const ok = cancelAgent(req.params.id);
     res.json({ ok });
-  });
-
-  app.post("/consolidate", async (_req, res) => {
-    try {
-      const { runConsolidation } = await import("./consolidation.js");
-      // Fire-and-forget so the HTTP request returns immediately.
-      runConsolidation("manual").catch((err) =>
-        console.error("[consolidation] manual run failed", err),
-      );
-      res.json({ ok: true, triggered: "manual" });
-    } catch (err) {
-      res.status(500).json({ error: String(err) });
-    }
   });
 
   app.post("/agents/:id/retry", async (req, res) => {
@@ -94,6 +60,28 @@ async function main() {
       return;
     }
     res.json(result);
+  });
+
+  app.get("/api/agents", async (_req, res) => {
+    const agents = await listAgents(200);
+    res.json(agents.map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") })));
+  });
+
+  app.get("/api/agents/:id/logs", async (req, res) => {
+    const logs = await listAgentLogs(req.params.id, 500);
+    res.json(logs.map((l) => ({ ...l, accounts: l.accounts ? JSON.parse(l.accounts) : [] })));
+  });
+
+  app.get("/api/dashboard/summary", async (req, res) => {
+    const conversationId = String(req.query.conversationId || "sms:default");
+    const messages = await recentMessages(conversationId, 20);
+    const agents = await listAgents(100);
+    res.json({
+      messageCount: messages.length,
+      activeAgentCount: agents.filter((a) => a.status === "running" || a.status === "spawned").length,
+      latestMessages: messages,
+      latestAgents: agents.slice(0, 20).map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") })),
+    });
   });
 
   // Chat endpoint for local testing and the debug dashboard
