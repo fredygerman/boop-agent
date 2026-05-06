@@ -36,7 +36,7 @@ Two kinds of skills live in `.claude/skills/`:
 
 **Migration skills** — instruction-only `SKILL.md` triggered by `[BREAKING]` CHANGELOG entries during `/upgrade-boop`. Pure markdown, no branch, no supporting code. Example: `/upgrade-boop` itself is this shape.
 
-**Runtime skills** — `SKILL.md` loaded into the execution agent at spawn time via the Claude Agent SDK's `settingSources`. The model autonomously invokes them when a task matches the skill's `description`. Example: `.claude/skills/youtube-script-writer/`. See the **Skills** section in the README for wiring details.
+**Runtime skills** — `SKILL.md` loaded into the execution agent at spawn time via the Claude Agent SDK's `settingSources`. The model autonomously invokes them when a task matches the skill's `description`. Example: `.claude/skills/video-script-writer/`. See the **Skills** section in the README for wiring details.
 
 Both are just Markdown under `.claude/skills/<name>/SKILL.md` with YAML frontmatter. No branching model, no maintainer-owned sibling branches — features land directly on `main` like any normal project.
 
