@@ -7,13 +7,14 @@ build/
 *.log
 .DS_Store
 .convex/
-convex/_generated/
+apps/api/convex/_generated/
 data/
 *.db
 *.db-journal
 *.sqlite
 *.sqlite-journal
 .vite/
-debug/dist/
+apps/dashboard/dist/
 .cache/
 .tsbuildinfo
+.turbo/

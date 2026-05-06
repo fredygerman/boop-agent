@@ -1,0 +1,47 @@
+{
+  "name": "@boop/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "tsx scripts/setup.ts",
+    "sendblue:sync": "node scripts/sendblue-sync.mjs",
+    "sendblue:webhook": "node scripts/sendblue-webhook.mjs",
+    "preflight": "node scripts/preflight.mjs",
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "pnpm run preflight && tsx watch server/index.ts",
+    "dev:convex": "convex dev",
+    "build": "tsc --noEmit",
+    "start": "pnpm run preflight && tsx server/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.1.0",
+    "@aws-sdk/client-s3": "^3.922.0",
+    "@composio/claude-agent-sdk": "^0.6.10",
+    "@composio/core": "^0.6.10",
+    "@huggingface/transformers": "^4.2.0",
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@boop/config": "workspace:*",
+    "@boop/db": "workspace:*",
+    "@boop/types": "workspace:*",
+    "convex": "^1.36.1",
+    "cors": "^2.8.5",
+    "croner": "^9.0.0",
+    "dotenv": "^16.4.0",
+    "express": "^5.0.0",
+    "pg": "^8.16.3",
+    "resend": "^4.8.0",
+    "ws": "^8.18.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "@types/prompts": "^2.4.9",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
