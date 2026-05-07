@@ -34,7 +34,7 @@ type MigrationReport = {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
-const exportDir = resolve(repoRoot, "data/convex-export");
+const exportDir = resolve(repoRoot, "data/legacy-import");
 const reportDir = resolve(repoRoot, "data/migration-reports");
 
 function readJsonArray(file: string): any[] {
@@ -48,14 +48,14 @@ function fingerprint(value: unknown): string {
 }
 
 async function getCheckpoint(entity: Entity): Promise<number> {
-  const key = `migration.convex.${entity}.checkpoint`;
+  const key = `migration.legacy.${entity}.checkpoint`;
   const row = await db.select().from(settings).where(eq(settings.key, key)).limit(1);
   const value = Number(row[0]?.value ?? 0);
   return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
 async function setCheckpoint(entity: Entity, value: number): Promise<void> {
-  const key = `migration.convex.${entity}.checkpoint`;
+  const key = `migration.legacy.${entity}.checkpoint`;
   await db
     .insert(settings)
     .values({ key, value: String(value) })
@@ -69,12 +69,12 @@ function ensureReportDir() {
 function writeReport(report: MigrationReport) {
   ensureReportDir();
   const ts = report.timestamp.replace(/[:.]/g, "-");
-  const jsonPath = resolve(reportDir, `convex-${report.entity}-${ts}.json`);
-  const mdPath = resolve(reportDir, `convex-${report.entity}-${ts}.md`);
+  const jsonPath = resolve(reportDir, `legacy-${report.entity}-${ts}.json`);
+  const mdPath = resolve(reportDir, `legacy-${report.entity}-${ts}.md`);
   writeFileSync(jsonPath, JSON.stringify(report, null, 2));
   writeFileSync(
     mdPath,
-    `# Convex Migration Report: ${report.entity}
+    `# Legacy Import Report: ${report.entity}
 
 - timestamp: ${report.timestamp}
 - dryRun: ${report.dryRun}
@@ -393,12 +393,12 @@ async function validateCore4() {
 
   ensureReportDir();
   const ts = report.timestamp.replace(/[:.]/g, "-");
-  const jsonPath = resolve(reportDir, `convex-validate-${ts}.json`);
-  const mdPath = resolve(reportDir, `convex-validate-${ts}.md`);
+  const jsonPath = resolve(reportDir, `legacy-validate-${ts}.json`);
+  const mdPath = resolve(reportDir, `legacy-validate-${ts}.md`);
   writeFileSync(jsonPath, JSON.stringify(report, null, 2));
   writeFileSync(
     mdPath,
-    `# Convex Migration Validation
+    `# Legacy Import Validation
 
 - timestamp: ${report.timestamp}
 - pass: ${report.pass ? "yes" : "no"}
@@ -447,7 +447,7 @@ async function main() {
   const mode = process.argv[2];
   const dryRun = process.argv.includes("--dry-run");
   if (!existsSync(exportDir)) {
-    console.error(`[convex-migrate] missing export dir: ${exportDir}`);
+    console.error(`[legacy-import] missing import dir: ${exportDir}`);
     console.error("Expected JSON files: messages.json, memories.json, automations.json, events.json");
     process.exit(1);
   }
@@ -467,11 +467,11 @@ async function main() {
     await runEntity(mode, dryRun);
     return;
   }
-  console.log("Usage: tsx scripts/migrate-convex.ts <messages|memories|automations|events|all|validate> [--dry-run]");
+  console.log("Usage: tsx scripts/migrate-legacy.ts <messages|memories|automations|events|all|validate> [--dry-run]");
   process.exit(1);
 }
 
 main().catch((error) => {
-  console.error("[convex-migrate] fatal", error);
+  console.error("[legacy-import] fatal", error);
   process.exit(1);
 });

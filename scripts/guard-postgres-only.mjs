@@ -2,7 +2,7 @@
 import { execSync } from "node:child_process";
 
 function fail(message, details = []) {
-  console.error(`\n[guard:no-convex] ${message}`);
+  console.error(`\n[guard:postgres-only] ${message}`);
   for (const line of details) console.error(`  - ${line}`);
   process.exit(1);
 }
@@ -21,11 +21,11 @@ const grepTargets = trackedFiles.filter((f) =>
   /\.(ts|tsx|js|mjs|cjs|json)$/i.test(f)
   && !f.startsWith("docs/legacy/")
   && !f.includes("convex-legacy-")
-  && f !== "scripts/guard-no-convex.mjs"
+  && f !== "scripts/guard-postgres-only.mjs"
 );
 
 if (!grepTargets.length) {
-  console.log("[guard:no-convex] ok");
+  console.log("[guard:postgres-only] ok");
   process.exit(0);
 }
 
@@ -42,4 +42,4 @@ if (output) {
   fail("Detected forbidden Convex references.", lines.slice(0, 30));
 }
 
-console.log("[guard:no-convex] ok");
+console.log("[guard:postgres-only] ok");
