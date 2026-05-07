@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { FinanceReportsPanel } from "../components/dashboard/finance-reports-panel.js";
+import { fetchApi } from "../lib/api.js";
 
 type Invoice = { id: string; number: string; status: string; amountDue: string; currency: string; dueDate: string };
 type FinanceReport = {
@@ -20,9 +21,7 @@ export function ReportsPage() {
   async function load(agingAsOf = "") {
     const params = new URLSearchParams();
     if (agingAsOf) params.set("agingAsOf", agingAsOf);
-    const res = await fetch(`/api/page/reports?${params.toString()}`);
-    const payload = await res.json();
-    const data = payload.data ?? payload;
+    const data = await fetchApi<{ report: FinanceReport | null; overdueInvoices: Invoice[] }>(`/api/page/reports?${params.toString()}`);
     setReport(data.report ?? null);
     setOverdueInvoices(data.overdueInvoices ?? []);
   }

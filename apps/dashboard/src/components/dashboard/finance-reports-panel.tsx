@@ -49,6 +49,12 @@ export function FinanceReportsPanel({
     { header: "Aging Bucket", cell: ({ row }) => row.original.bucket },
     { header: "Count", cell: ({ row }) => row.original.count },
   ], []);
+  const overdueColumns = useMemo<ColumnDef<Invoice>[]>(() => [
+    { header: "Number", cell: ({ row }) => row.original.number },
+    { header: "Status", cell: ({ row }) => row.original.status },
+    { header: "Amount", cell: ({ row }) => `${row.original.currency} ${row.original.amountDue}` },
+    { header: "Due", cell: ({ row }) => new Date(row.original.dueDate).toLocaleString() },
+  ], []);
 
   const agingRows = report
     ? [
@@ -103,14 +109,13 @@ export function FinanceReportsPanel({
 
       <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
         <h3 className="font-medium mb-2">Overdue Invoice List</h3>
-        <div className="space-y-2 max-h-[300px] overflow-auto text-sm">
-          {shownOverdue.length === 0 ? <div className="opacity-70">No overdue invoices.</div> : shownOverdue.map((invoice) => (
-            <div key={invoice.id} className={isDark ? "border-b border-slate-800 pb-2" : "border-b border-slate-200 pb-2"}>
-              <div className="font-medium">{invoice.number} · {invoice.currency} {invoice.amountDue}</div>
-              <div className="text-xs opacity-70">Due {new Date(invoice.dueDate).toLocaleString()} · {invoice.status}</div>
-            </div>
-          ))}
-        </div>
+        <DataTable
+          columns={overdueColumns}
+          data={shownOverdue}
+          meta={{ page: 1, pageSize: shownOverdue.length || 1, total: shownOverdue.length, totalPages: 1 }}
+          onPageChange={() => {}}
+          onPageSizeChange={() => {}}
+        />
       </section>
     </div>
   );

@@ -3,6 +3,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
 import { DataTable, type TableMeta } from "../data-table/data-table.js";
 import { TableFilters } from "../data-table/table-filters.js";
+import { fetchApi } from "../../lib/api.js";
 
 type Reminder = {
   id: string;
@@ -82,9 +83,7 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
     params.set("approvalsSortBy", query.approvalsSortBy);
     params.set("approvalsOrder", query.approvalsOrder);
 
-    const res = await fetch(`/api/page/reminders?${params.toString()}`);
-    const payload = await res.json();
-    const body = payload.data ?? payload;
+    const body = await fetchApi<{ invoices: InvoiceLite[]; reminders: { data: Reminder[]; meta: TableMeta }; approvals: { data: Approval[]; meta: TableMeta } }>(`/api/page/reminders?${params.toString()}`);
     setInvoices(body.invoices ?? []);
     setReminders(body.reminders?.data ?? []);
     setApprovals(body.approvals?.data ?? []);
@@ -97,7 +96,7 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
   }, [query.page, query.pageSize, query.status, query.approvalStatus, query.consumed, query.search, query.remindersSortBy, query.remindersOrder, query.approvalsSortBy, query.approvalsOrder]);
 
   async function resolveApproval(id: string, approved: boolean) {
-    await fetch(`/api/approvals/${id}/${approved ? "approve" : "reject"}`, {
+    await fetchApi(`/api/approvals/${id}/${approved ? "approve" : "reject"}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ actor: "dashboard-user" }),
@@ -107,7 +106,7 @@ export function RemindersApprovalsPanel({ isDark }: { isDark: boolean }) {
 
   async function scheduleReminder() {
     if (!scheduleForm.invoiceId) return;
-    await fetch(`/api/invoices/${scheduleForm.invoiceId}/schedule-reminders`, {
+    await fetchApi(`/api/invoices/${scheduleForm.invoiceId}/schedule-reminders`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ cadence: scheduleForm.cadence, timezone: scheduleForm.timezone, requireApproval: scheduleForm.requireApproval }),

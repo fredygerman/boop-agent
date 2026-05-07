@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
+import { fetchApi } from "../lib/api.js";
 
 type Agent = { id: string; name: string; task: string; status: string };
 type Message = { id: string; conversationId: string; role: string; content: string };
@@ -9,8 +10,7 @@ export function OverviewPage() {
   const [summary, setSummary] = useState<{ latestMessages: Message[]; latestAgents: Agent[] } | null>(null);
 
   async function refresh() {
-    const res = await fetch("/api/dashboard/summary");
-    setSummary(await res.json());
+    setSummary(await fetchApi<{ latestMessages: Message[]; latestAgents: Agent[] }>("/api/dashboard/summary"));
   }
 
   useEffect(() => {

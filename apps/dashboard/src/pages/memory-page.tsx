@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
+import { fetchApi } from "../lib/api.js";
 
 const MemoryGraphView = lazy(() => import("../components/MemoryGraphView.js"));
 
@@ -8,7 +9,7 @@ export function MemoryPage() {
   const [memoryRows, setMemoryRows] = useState<any[]>([]);
 
   useEffect(() => {
-    void fetch("/api/memory").then((r) => r.json()).then((rows) => setMemoryRows(Array.isArray(rows) ? rows : []));
+    void fetchApi<{ data: any[] }>("/api/memory").then((rows) => setMemoryRows(Array.isArray(rows.data) ? rows.data : []));
   }, []);
 
   return (

@@ -11,6 +11,7 @@ import { cancelAgent, retryAgent } from "./execution-agent.js";
 import { createComposioRouter } from "./composio-routes.js";
 import { preloadLocalModel } from "./embeddings.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
+import { err, ok } from "./response.js";
 import {
   createClient,
   createDeal,
@@ -26,11 +27,17 @@ import {
   listApprovalsPage,
   listAgentLogs,
   listAgents,
+  listAutomationRunsPage,
   listAutomationRuns,
+  listAutomationsPage,
   listAutomations,
+  listClientsPage,
   listClients,
+  listDealsPage,
   listDeals,
+  listEventsPage,
   listEvents,
+  listInvoicesPage,
   listInvoices,
   listMemories,
   listOverdueInvoices,
@@ -55,8 +62,18 @@ async function main() {
   app.use("/composio/webhook", express.raw({ type: "application/json", limit: "2mb" }));
   app.use(express.json({ limit: "2mb" }));
 
+  function parsePageQuery(req: express.Request) {
+    return {
+      page: Number(req.query.page || 1),
+      pageSize: Number(req.query.pageSize || 20),
+      sortBy: req.query.sortBy ? String(req.query.sortBy) : undefined,
+      order: req.query.order === "asc" ? "asc" : "desc",
+      search: req.query.search ? String(req.query.search) : undefined,
+    } as const;
+  }
+
   app.get("/health", (_req, res) => {
-    res.json({ ok: true, service: "boop-agent" });
+    res.json(ok({ service: "boop-agent" }));
   });
 
   app.get("/ready", async (_req, res) => {
@@ -73,26 +90,38 @@ async function main() {
 
   app.post("/agents/:id/cancel", (req, res) => {
     const ok = cancelAgent(req.params.id);
-    res.json({ ok });
+    res.json(ok ? { ok: true } : err("AGENT_NOT_RUNNING", "agent not running"));
   });
 
   app.post("/agents/:id/retry", async (req, res) => {
     const result = await retryAgent(req.params.id);
     if (!result) {
-      res.status(404).json({ error: "agent not found" });
+      res.status(404).json(err("NOT_FOUND", "agent not found"));
       return;
     }
-    res.json(result);
+    res.json(ok(result));
   });
 
-  app.get("/api/agents", async (_req, res) => {
-    const agents = await listAgents(200);
-    res.json(agents.map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") })));
+  app.get("/api/agents", async (req, res) => {
+    const q = parsePageQuery(req);
+    const agents = await listAgents(Math.max(200, q.pageSize * q.page));
+    const mapped = agents.map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") }));
+    const start = (q.page - 1) * q.pageSize;
+    const total = mapped.length;
+    res.json(ok({
+      data: mapped.slice(start, start + q.pageSize),
+      meta: {
+        page: q.page,
+        pageSize: q.pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / q.pageSize)),
+      },
+    }));
   });
 
   app.get("/api/agents/:id/logs", async (req, res) => {
     const logs = await listAgentLogs(req.params.id, 500);
-    res.json(logs.map((l) => ({ ...l, accounts: l.accounts ? JSON.parse(l.accounts) : [] })));
+    res.json(ok(logs.map((l) => ({ ...l, accounts: l.accounts ? JSON.parse(l.accounts) : [] }))));
   });
 
   app.get("/api/dashboard/summary", async (req, res) => {
@@ -102,17 +131,26 @@ async function main() {
       listAgents(100),
       countMemoriesByTier(),
     ]);
-    res.json({
+    res.json(ok({
       messageCount: messages.length,
       activeAgentCount: agents.filter((a) => a.status === "running" || a.status === "spawned").length,
       memoryCounts,
       latestMessages: messages,
       latestAgents: agents.slice(0, 20).map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") })),
-    });
+    }));
   });
 
-  app.get("/api/automations", async (_req, res) => {
-    res.json(await listAutomations(300));
+  app.get("/api/automations", async (req, res) => {
+    const q = parsePageQuery(req);
+    const page = await listAutomationsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: q.sortBy ?? "createdAt",
+      order: q.order,
+      search: q.search,
+      enabled: req.query.enabled ? String(req.query.enabled) : undefined,
+    });
+    res.json(ok(page));
   });
 
   app.post("/api/automations", async (req, res) => {
@@ -125,34 +163,52 @@ async function main() {
       enabled: req.body?.enabled !== false,
       notifyConversationId: req.body?.notifyConversationId ? String(req.body.notifyConversationId) : undefined,
     });
-    res.status(201).json(created);
+    res.status(201).json(ok(created));
   });
 
   app.patch("/api/automations/:id", async (req, res) => {
     const updated = await updateAutomation(req.params.id, req.body ?? {});
     if (!updated) {
-      res.status(404).json({ error: "automation not found" });
+      res.status(404).json(err("NOT_FOUND", "automation not found"));
       return;
     }
-    res.json(updated);
+    res.json(ok(updated));
   });
 
   app.delete("/api/automations/:id", async (req, res) => {
     await deleteAutomation(req.params.id);
-    res.json({ ok: true });
+    res.json(ok({ id: req.params.id, deleted: true }));
   });
 
-  app.get("/api/automations/runs", async (_req, res) => {
-    res.json(await listAutomationRuns(500));
+  app.get("/api/automations/runs", async (req, res) => {
+    const q = parsePageQuery(req);
+    const page = await listAutomationRunsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: q.sortBy ?? "startedAt",
+      order: q.order,
+      search: q.search,
+      status: req.query.status ? String(req.query.status) : undefined,
+    });
+    res.json(ok(page));
   });
 
-  app.get("/api/events", async (_req, res) => {
-    res.json(await listEvents(500));
+  app.get("/api/events", async (req, res) => {
+    const q = parsePageQuery(req);
+    const page = await listEventsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: q.sortBy ?? "at",
+      order: q.order,
+      search: q.search,
+      source: req.query.source ? String(req.query.source) : undefined,
+    });
+    res.json(ok(page));
   });
 
   app.get("/api/settings", async (_req, res) => {
     const map = await getSettings();
-    res.json({
+    res.json(ok({
       model: map["runtime.model"] ?? null,
       timezone: map["runtime.timezone"] ?? null,
       toggles: {
@@ -160,7 +216,7 @@ async function main() {
         memoryWriteEnabled: map["toggle.memoryWriteEnabled"] !== "false",
       },
       raw: map,
-    });
+    }));
   });
 
   app.patch("/api/settings", async (req, res) => {
@@ -173,24 +229,35 @@ async function main() {
     if (body.toggles?.memoryWriteEnabled !== undefined) {
       await setSetting("toggle.memoryWriteEnabled", String(Boolean(body.toggles.memoryWriteEnabled)));
     }
-    res.json({ ok: true });
+    res.json(ok({ saved: true }));
   });
 
   app.get("/api/memory", async (req, res) => {
     const query = req.query.q ? String(req.query.q) : "";
     if (query) {
-      res.json(await hybridRecallMemories(query, 50));
+      const rows = await hybridRecallMemories(query, 50);
+      res.json(ok({ data: rows, meta: { page: 1, pageSize: rows.length || 1, total: rows.length, totalPages: 1 } }));
       return;
     }
-    res.json(await listMemories(500));
+    const rows = await listMemories(500);
+    res.json(ok({ data: rows, meta: { page: 1, pageSize: rows.length || 1, total: rows.length, totalPages: 1 } }));
   });
 
   app.get("/api/memory/graph", async (_req, res) => {
-    res.json(await getMemoryGraph(500));
+    res.json(ok(await getMemoryGraph(500)));
   });
 
-  app.get("/api/clients", async (_req, res) => {
-    res.json(await listClients(500));
+  app.get("/api/clients", async (req, res) => {
+    const q = parsePageQuery(req);
+    const page = await listClientsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: q.sortBy ?? "createdAt",
+      order: q.order,
+      search: q.search,
+      status: req.query.status ? String(req.query.status) : undefined,
+    });
+    res.json(ok(page));
   });
 
   app.post("/api/clients", async (req, res) => {
@@ -201,20 +268,29 @@ async function main() {
       status: req.body?.status ? String(req.body.status) : "active",
       notes: req.body?.notes ? String(req.body.notes) : undefined,
     });
-    res.status(201).json(row);
+    res.status(201).json(ok(row));
   });
 
   app.patch("/api/clients/:id", async (req, res) => {
     const row = await updateClient(req.params.id, req.body ?? {});
     if (!row) {
-      res.status(404).json({ error: "client not found" });
+      res.status(404).json(err("NOT_FOUND", "client not found"));
       return;
     }
-    res.json(row);
+    res.json(ok(row));
   });
 
-  app.get("/api/deals", async (_req, res) => {
-    res.json(await listDeals(500));
+  app.get("/api/deals", async (req, res) => {
+    const q = parsePageQuery(req);
+    const page = await listDealsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: q.sortBy ?? "updatedAt",
+      order: q.order,
+      search: q.search,
+      stage: req.query.stage ? String(req.query.stage) : undefined,
+    });
+    res.json(ok(page));
   });
 
   app.post("/api/deals", async (req, res) => {
@@ -227,20 +303,29 @@ async function main() {
       currency: req.body?.currency ? String(req.body.currency) : undefined,
       notes: req.body?.notes ? String(req.body.notes) : undefined,
     });
-    res.status(201).json(row);
+    res.status(201).json(ok(row));
   });
 
   app.patch("/api/deals/:id", async (req, res) => {
     const row = await updateDeal(req.params.id, req.body ?? {});
     if (!row) {
-      res.status(404).json({ error: "deal not found" });
+      res.status(404).json(err("NOT_FOUND", "deal not found"));
       return;
     }
-    res.json(row);
+    res.json(ok(row));
   });
 
-  app.get("/api/invoices", async (_req, res) => {
-    res.json(await listInvoices(500));
+  app.get("/api/invoices", async (req, res) => {
+    const q = parsePageQuery(req);
+    const page = await listInvoicesPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: q.sortBy ?? "dueDate",
+      order: q.order,
+      search: q.search,
+      status: req.query.status ? String(req.query.status) : undefined,
+    });
+    res.json(ok(page));
   });
 
   app.post("/api/invoices", async (req, res) => {
@@ -254,19 +339,19 @@ async function main() {
       status: req.body?.status ? String(req.body.status) : "draft",
       notes: req.body?.notes ? String(req.body.notes) : undefined,
     });
-    res.status(201).json(row);
+    res.status(201).json(ok(row));
   });
 
   app.patch("/api/invoices/:id", async (req, res) => {
     try {
       const row = await updateInvoice(req.params.id, req.body ?? {});
       if (!row) {
-        res.status(404).json({ error: "invoice not found" });
+        res.status(404).json(err("NOT_FOUND", "invoice not found"));
         return;
       }
-      res.json(row);
-    } catch (err) {
-      res.status(400).json({ error: String(err) });
+      res.json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", String(error)));
     }
   });
 
@@ -278,7 +363,7 @@ async function main() {
       enabled: req.body?.enabled !== false,
       requireApproval: req.body?.requireApproval !== false,
     });
-    res.status(201).json(row);
+    res.status(201).json(ok(row));
   });
 
   app.get("/api/payments/reminders", async (_req, res) => {
@@ -296,31 +381,66 @@ async function main() {
       listPaymentRemindersPage({ page, pageSize, status, search, sortBy: remindersSortBy, order: remindersOrder }),
       listApprovalsPage({ page, pageSize, status: approvalStatus, consumed, search, sortBy: approvalsSortBy, order: approvalsOrder }),
     ]);
-    res.json({ ok: true, data: { reminders, approvals } });
+    res.json(ok({ reminders, approvals }));
   });
 
   app.get("/api/reports/finance", async (req, res) => {
     const report = await getFinanceReport({
       agingAsOf: req.query.agingAsOf ? String(req.query.agingAsOf) : undefined,
     });
-    res.json({ ok: true, data: report });
+    res.json(ok(report));
   });
 
-  app.get("/api/page/finance", async (_req, res) => {
+  app.get("/api/page/finance", async (req, res) => {
     const [clients, deals, invoices] = await Promise.all([
-      listClients(500),
-      listDeals(500),
-      listInvoices(500),
+      listClientsPage({
+        page: Number(req.query.clientsPage || 1),
+        pageSize: Number(req.query.clientsPageSize || 20),
+        sortBy: req.query.clientsSortBy ? String(req.query.clientsSortBy) : "createdAt",
+        order: req.query.clientsOrder === "asc" ? "asc" : "desc",
+        search: req.query.clientsSearch ? String(req.query.clientsSearch) : undefined,
+        status: req.query.clientsStatus ? String(req.query.clientsStatus) : undefined,
+      }),
+      listDealsPage({
+        page: Number(req.query.dealsPage || 1),
+        pageSize: Number(req.query.dealsPageSize || 20),
+        sortBy: req.query.dealsSortBy ? String(req.query.dealsSortBy) : "updatedAt",
+        order: req.query.dealsOrder === "asc" ? "asc" : "desc",
+        search: req.query.dealsSearch ? String(req.query.dealsSearch) : undefined,
+        stage: req.query.dealsStage ? String(req.query.dealsStage) : undefined,
+      }),
+      listInvoicesPage({
+        page: Number(req.query.invoicesPage || 1),
+        pageSize: Number(req.query.invoicesPageSize || 20),
+        sortBy: req.query.invoicesSortBy ? String(req.query.invoicesSortBy) : "dueDate",
+        order: req.query.invoicesOrder === "asc" ? "asc" : "desc",
+        search: req.query.invoicesSearch ? String(req.query.invoicesSearch) : undefined,
+        status: req.query.invoicesStatus ? String(req.query.invoicesStatus) : undefined,
+      }),
     ]);
-    res.json({ ok: true, data: { clients, deals, invoices } });
+    res.json(ok({ clients, deals, invoices }));
   });
 
-  app.get("/api/page/automations", async (_req, res) => {
+  app.get("/api/page/automations", async (req, res) => {
     const [automations, runs] = await Promise.all([
-      listAutomations(300),
-      listAutomationRuns(500),
+      listAutomationsPage({
+        page: Number(req.query.automationsPage || 1),
+        pageSize: Number(req.query.automationsPageSize || 20),
+        sortBy: req.query.automationsSortBy ? String(req.query.automationsSortBy) : "createdAt",
+        order: req.query.automationsOrder === "asc" ? "asc" : "desc",
+        search: req.query.automationsSearch ? String(req.query.automationsSearch) : undefined,
+        enabled: req.query.automationsEnabled ? String(req.query.automationsEnabled) : undefined,
+      }),
+      listAutomationRunsPage({
+        page: Number(req.query.runsPage || 1),
+        pageSize: Number(req.query.runsPageSize || 20),
+        sortBy: req.query.runsSortBy ? String(req.query.runsSortBy) : "startedAt",
+        order: req.query.runsOrder === "asc" ? "asc" : "desc",
+        search: req.query.runsSearch ? String(req.query.runsSearch) : undefined,
+        status: req.query.runsStatus ? String(req.query.runsStatus) : undefined,
+      }),
     ]);
-    res.json({ ok: true, data: { automations, runs } });
+    res.json(ok({ automations, runs }));
   });
 
   app.get("/api/page/reminders", async (_req, res) => {
@@ -335,11 +455,11 @@ async function main() {
     const approvalsSortBy = _req.query.approvalsSortBy ? String(_req.query.approvalsSortBy) : "createdAt";
     const approvalsOrder = _req.query.approvalsOrder === "asc" ? "asc" : "desc";
     const [invoices, reminders, approvals] = await Promise.all([
-      listInvoices(500),
+      listInvoicesPage({ page: 1, pageSize: 500, sortBy: "dueDate", order: "desc" }).then((x) => x.data),
       listPaymentRemindersPage({ page, pageSize, status, search, sortBy: remindersSortBy, order: remindersOrder }),
       listApprovalsPage({ page, pageSize, status: approvalStatus, consumed, search, sortBy: approvalsSortBy, order: approvalsOrder }),
     ]);
-    res.json({ ok: true, data: { invoices, reminders, approvals } });
+    res.json(ok({ invoices, reminders, approvals }));
   });
 
   app.get("/api/page/reports", async (req, res) => {
@@ -348,7 +468,7 @@ async function main() {
       getFinanceReport({ agingAsOf }),
       listOverdueInvoices(300, agingAsOf),
     ]);
-    res.json({ ok: true, data: { report, overdueInvoices } });
+    res.json(ok({ report, overdueInvoices }));
   });
 
   app.post("/api/approvals/:id/approve", async (req, res) => {
@@ -358,10 +478,10 @@ async function main() {
       actor: req.body?.actor ? String(req.body.actor) : "dashboard-user",
     });
     if (!row) {
-      res.status(404).json({ error: "approval not found" });
+      res.status(404).json(err("NOT_FOUND", "approval not found"));
       return;
     }
-    res.json(row);
+    res.json(ok(row));
   });
 
   app.post("/api/approvals/:id/reject", async (req, res) => {
@@ -372,24 +492,24 @@ async function main() {
       reason: req.body?.reason ? String(req.body.reason) : "rejected",
     });
     if (!row) {
-      res.status(404).json({ error: "approval not found" });
+      res.status(404).json(err("NOT_FOUND", "approval not found"));
       return;
     }
-    res.json(row);
+    res.json(ok(row));
   });
 
   app.post("/chat", async (req, res) => {
     const { conversationId, content } = req.body ?? {};
     if (!conversationId || !content) {
-      res.status(400).json({ error: "conversationId and content required" });
+      res.status(400).json(err("VALIDATION_ERROR", "conversationId and content required"));
       return;
     }
     try {
       const reply = await handleUserMessage({ conversationId, content });
-      res.json({ reply });
-    } catch (err) {
-      console.error(err);
-      res.status(500).json({ error: String(err) });
+      res.json(ok({ reply }));
+    } catch (error) {
+      console.error(error);
+      res.status(500).json(err("INTERNAL_ERROR", String(error)));
     }
   });
 

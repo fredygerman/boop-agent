@@ -393,10 +393,68 @@ function parseJsonArray(value: string | null | undefined): string[] {
   }
 }
 
+type PageParams = {
+  page?: number;
+  pageSize?: number;
+};
+
+type PageMeta = {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
+function normalizePage(input: PageParams) {
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
+  const offset = (page - 1) * pageSize;
+  return { page, pageSize, offset };
+}
+
+function buildPageMeta(page: number, pageSize: number, total: number): PageMeta {
+  return {
+    page,
+    pageSize,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+  };
+}
+
+
+export async function listAutomationsPage(input: PageParams & { search?: string; enabled?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.search) {
+    predicates.push(or(ilike(automations.name, `%${input.search}%`), ilike(automations.task, `%${input.search}%`)));
+  }
+  if (input.enabled === "true") predicates.push(eq(automations.enabled, 1));
+  if (input.enabled === "false") predicates.push(eq(automations.enabled, 0));
+  const where = predicates.length ? and(...predicates) : undefined;
+
+  const sortMap: Record<string, any> = {
+    createdAt: automations.createdAt,
+    updatedAt: automations.updatedAt,
+    name: automations.name,
+    nextRunAt: automations.nextRunAt,
+    enabled: automations.enabled,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? automations.createdAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
+  const rows = await db.select().from(automations).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(automations).where(where);
+  const total = countRows[0]?.count ?? 0;
+
+  return {
+    data: rows.map((r) => ({ ...r, integrations: parseJsonArray(r.integrations), enabled: Boolean(r.enabled) })),
+    meta: buildPageMeta(page, pageSize, total),
+  };
+}
 
 export async function listAutomations(limit = 200) {
-  const rows = await db.select().from(automations).orderBy(desc(automations.createdAt)).limit(limit);
-  return rows.map((r) => ({ ...r, integrations: parseJsonArray(r.integrations), enabled: Boolean(r.enabled) }));
+  const page = await listAutomationsPage({ page: 1, pageSize: limit, sortBy: "createdAt", order: "desc" });
+  return page.data;
 }
 
 export async function createAutomation(input: {
@@ -463,8 +521,36 @@ export async function deleteAutomation(automationId: string) {
   await db.delete(automations).where(eq(automations.id, automationId));
 }
 
+export async function listAutomationRunsPage(input: PageParams & { status?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.status) predicates.push(eq(automationRuns.status, input.status));
+  if (input.search) {
+    predicates.push(or(ilike(automationRuns.automationId, `%${input.search}%`), ilike(automationRuns.agentId, `%${input.search}%`)));
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortMap: Record<string, any> = {
+    startedAt: automationRuns.startedAt,
+    completedAt: automationRuns.completedAt,
+    status: automationRuns.status,
+    automationId: automationRuns.automationId,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "startedAt"] ?? automationRuns.startedAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
+  const rows = await db.select().from(automationRuns).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(automationRuns).where(where);
+  const total = countRows[0]?.count ?? 0;
+
+  return {
+    data: rows,
+    meta: buildPageMeta(page, pageSize, total),
+  };
+}
+
 export async function listAutomationRuns(limit = 200) {
-  return db.select().from(automationRuns).orderBy(desc(automationRuns.startedAt)).limit(limit);
+  const page = await listAutomationRunsPage({ page: 1, pageSize: limit, sortBy: "startedAt", order: "desc" });
+  return page.data;
 }
 
 export async function claimDueAutomations(workerId: string, limit = 10) {
@@ -620,6 +706,36 @@ export async function listEvents(limit = 200): Promise<EventDTO[]> {
   return events.slice(0, limit);
 }
 
+export async function listEventsPage(input: PageParams & { source?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }): Promise<{ data: EventDTO[]; meta: PageMeta }> {
+  const { page, pageSize } = normalizePage(input);
+  const fullLimit = Math.max(500, page * pageSize * 3);
+  const all = await listEvents(fullLimit);
+
+  const filtered = all.filter((evt) => {
+    if (input.source && evt.source !== input.source) return false;
+    if (input.search) {
+      const q = input.search.toLowerCase();
+      return evt.title.toLowerCase().includes(q) || evt.detail.toLowerCase().includes(q) || evt.source.toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  const sortBy = input.sortBy ?? "at";
+  const order = input.order === "asc" ? "asc" : "desc";
+  filtered.sort((a, b) => {
+    const left = sortBy === "source" ? a.source : a.at;
+    const right = sortBy === "source" ? b.source : b.at;
+    if (left === right) return 0;
+    if (order === "asc") return left < right ? -1 : 1;
+    return left > right ? -1 : 1;
+  });
+
+  const total = filtered.length;
+  const start = (page - 1) * pageSize;
+  const data = filtered.slice(start, start + pageSize);
+  return { data, meta: buildPageMeta(page, pageSize, total) };
+}
+
 export async function backfillMissingMemoryEmbeddings(limit = 100) {
   const existing = await db.select().from(memoryEmbeddings);
   const embeddedMemoryIds = new Set(existing.map((e) => e.memoryId));
@@ -636,8 +752,33 @@ export async function backfillMissingMemoryEmbeddings(limit = 100) {
   return { embedded };
 }
 
+export async function listClientsPage(input: PageParams & { status?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.status) predicates.push(eq(clients.status, input.status));
+  if (input.search) {
+    predicates.push(or(ilike(clients.name, `%${input.search}%`), ilike(clients.email, `%${input.search}%`), ilike(clients.phone, `%${input.search}%`)));
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortMap: Record<string, any> = {
+    createdAt: clients.createdAt,
+    updatedAt: clients.updatedAt,
+    name: clients.name,
+    status: clients.status,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? clients.createdAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
+  const rows = await db.select().from(clients).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(clients).where(where);
+  const total = countRows[0]?.count ?? 0;
+
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
 export async function listClients(limit = 200) {
-  return db.select().from(clients).orderBy(desc(clients.createdAt)).limit(limit);
+  const page = await listClientsPage({ page: 1, pageSize: limit, sortBy: "createdAt", order: "desc" });
+  return page.data;
 }
 
 export async function createClient(input: {
@@ -666,8 +807,34 @@ export async function updateClient(clientId: string, updates: Partial<{ name: st
   return rows[0] ?? null;
 }
 
+export async function listDealsPage(input: PageParams & { stage?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.stage) predicates.push(eq(deals.stage, input.stage));
+  if (input.search) {
+    predicates.push(or(ilike(deals.title, `%${input.search}%`), ilike(deals.owner, `%${input.search}%`), ilike(deals.clientId, `%${input.search}%`)));
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortMap: Record<string, any> = {
+    updatedAt: deals.updatedAt,
+    createdAt: deals.createdAt,
+    title: deals.title,
+    stage: deals.stage,
+    amount: deals.amount,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "updatedAt"] ?? deals.updatedAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
+  const rows = await db.select().from(deals).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(deals).where(where);
+  const total = countRows[0]?.count ?? 0;
+
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
 export async function listDeals(limit = 300) {
-  return db.select().from(deals).orderBy(desc(deals.updatedAt)).limit(limit);
+  const page = await listDealsPage({ page: 1, pageSize: limit, sortBy: "updatedAt", order: "desc" });
+  return page.data;
 }
 
 export async function createDeal(input: {
@@ -715,8 +882,34 @@ const ALLOWED_INVOICE_STATUS: Record<string, string[]> = {
   cancelled: [],
 };
 
+export async function listInvoicesPage(input: PageParams & { status?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.status) predicates.push(eq(invoices.status, input.status));
+  if (input.search) {
+    predicates.push(or(ilike(invoices.number, `%${input.search}%`), ilike(invoices.clientId, `%${input.search}%`), ilike(invoices.currency, `%${input.search}%`)));
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortMap: Record<string, any> = {
+    dueDate: invoices.dueDate,
+    updatedAt: invoices.updatedAt,
+    number: invoices.number,
+    status: invoices.status,
+    amountDue: invoices.amountDue,
+  };
+  const sortColumn = sortMap[input.sortBy ?? "dueDate"] ?? invoices.dueDate;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
+  const rows = await db.select().from(invoices).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(invoices).where(where);
+  const total = countRows[0]?.count ?? 0;
+
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
 export async function listInvoices(limit = 400) {
-  return db.select().from(invoices).orderBy(desc(invoices.dueDate)).limit(limit);
+  const page = await listInvoicesPage({ page: 1, pageSize: limit, sortBy: "dueDate", order: "desc" });
+  return page.data;
 }
 
 export async function createInvoice(input: {
@@ -819,15 +1012,8 @@ export async function listApprovals(limit = 300) {
   return db.select().from(approvals).orderBy(desc(approvals.createdAt)).limit(limit);
 }
 
-type PageParams = {
-  page?: number;
-  pageSize?: number;
-};
-
 export async function listApprovalsPage(input: PageParams & { status?: string; consumed?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
-  const page = Math.max(1, input.page ?? 1);
-  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
-  const offset = (page - 1) * pageSize;
+  const { page, pageSize, offset } = normalizePage(input);
 
   const predicates: any[] = [];
   if (input.status) predicates.push(eq(approvals.status, input.status));
@@ -862,19 +1048,12 @@ export async function listApprovalsPage(input: PageParams & { status?: string; c
   const total = countRows[0]?.count ?? 0;
   return {
     data: rows,
-    meta: {
-      page,
-      pageSize,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    },
+    meta: buildPageMeta(page, pageSize, total),
   };
 }
 
 export async function listPaymentRemindersPage(input: PageParams & { status?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
-  const page = Math.max(1, input.page ?? 1);
-  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
-  const offset = (page - 1) * pageSize;
+  const { page, pageSize, offset } = normalizePage(input);
 
   const predicates: any[] = [];
   if (input.status) predicates.push(eq(paymentReminders.status, input.status));
@@ -906,12 +1085,7 @@ export async function listPaymentRemindersPage(input: PageParams & { status?: st
 
   return {
     data: rows,
-    meta: {
-      page,
-      pageSize,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    },
+    meta: buildPageMeta(page, pageSize, total),
   };
 }
 
