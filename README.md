@@ -85,29 +85,6 @@ pnpm db:smoke         # DB + vector smoke check
 pnpm ops:monitor      # readiness/worker/reminder alert checks
 ```
 
-## Optional Legacy Imports
-
-Most fresh installs should ignore this section.
-
-If you have JSON exports from an older system and want to import them, place files in:
-
-```text
-data/legacy-import/messages.json
-data/legacy-import/memories.json
-data/legacy-import/automations.json
-data/legacy-import/events.json
-```
-
-Then run:
-
-```bash
-pnpm legacy:import:all -- --dry-run
-pnpm legacy:import:all
-pnpm legacy:import:validate
-```
-
-The importer is idempotent, checkpointed, and writes reports to `data/migration-reports/`.
-
 ## Operations
 
 Runbooks and operational checks live in `docs/`:

@@ -24,12 +24,6 @@
     "sendblue:webhook": "pnpm --filter @boop/api sendblue:webhook",
     "worker:dev": "pnpm --filter @boop/worker dev",
     "worker:start": "pnpm --filter @boop/worker start",
-    "legacy:import:messages": "pnpm --filter @boop/api legacy:import:messages",
-    "legacy:import:memories": "pnpm --filter @boop/api legacy:import:memories",
-    "legacy:import:automations": "pnpm --filter @boop/api legacy:import:automations",
-    "legacy:import:events": "pnpm --filter @boop/api legacy:import:events",
-    "legacy:import:all": "pnpm --filter @boop/api legacy:import:all",
-    "legacy:import:validate": "pnpm --filter @boop/api legacy:import:validate",
     "ops:monitor": "pnpm --filter @boop/api ops:monitor",
     "ops:drill:postgres": "./ops/scripts/postgres-backup-restore-drill.sh",
     "ops:drill:s3": "./ops/scripts/s3-restore-drill.sh"

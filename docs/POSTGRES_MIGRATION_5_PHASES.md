@@ -1,6 +1,6 @@
 # Postgres-Native Build Plan
 
-This document tracks the rewrite into a Postgres + pgvector personal operations agent. The active product is Postgres-first; fresh installs do not need historical imports.
+This document tracks the rewrite into a Postgres + pgvector personal operations agent. The active product is Postgres-first and starts from an empty Postgres database.
 
 ## Current Status
 
@@ -13,8 +13,6 @@ This document tracks the rewrite into a Postgres + pgvector personal operations 
   - Unified API response contract with contract tests.
   - Production hardening scaffolds: observability hooks, alert checks, rollback runbooks, backup/restore drill scripts.
   - Runtime guard that blocks old backend imports from reappearing.
-- Optional:
-  - Legacy JSON import support exists for users with old exported data. Fresh installs can ignore it. See `docs/LEGACY_IMPORTS.md`.
 
 ## Phase 1: Foundation
 
