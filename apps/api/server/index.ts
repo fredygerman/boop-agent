@@ -11,6 +11,7 @@ import { cancelAgent, retryAgent } from "./execution-agent.js";
 import { createComposioRouter } from "./composio-routes.js";
 import { preloadLocalModel } from "./embeddings.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
+import { ValidationError, assertAllowedSortBy, parseListQuery, parseScopedListQuery } from "./list-query.js";
 import { err, ok } from "./response.js";
 import {
   createClient,
@@ -51,26 +52,17 @@ import {
   updateAutomation,
 } from "./store.js";
 
-async function main() {
-  validateRuntimeEnvOrThrow();
-
-  await loadIntegrations();
-  preloadLocalModel();
+export async function createApp(options?: { skipBootChecks?: boolean }) {
+  if (!options?.skipBootChecks) {
+    validateRuntimeEnvOrThrow();
+    await loadIntegrations();
+    preloadLocalModel();
+  }
 
   const app = express();
   app.use(cors());
   app.use("/composio/webhook", express.raw({ type: "application/json", limit: "2mb" }));
   app.use(express.json({ limit: "2mb" }));
-
-  function parsePageQuery(req: express.Request) {
-    return {
-      page: Number(req.query.page || 1),
-      pageSize: Number(req.query.pageSize || 20),
-      sortBy: req.query.sortBy ? String(req.query.sortBy) : undefined,
-      order: req.query.order === "asc" ? "asc" : "desc",
-      search: req.query.search ? String(req.query.search) : undefined,
-    } as const;
-  }
 
   app.get("/health", (_req, res) => {
     res.json(ok({ service: "boop-agent" }));
@@ -103,7 +95,7 @@ async function main() {
   });
 
   app.get("/api/agents", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
     const agents = await listAgents(Math.max(200, q.pageSize * q.page));
     const mapped = agents.map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") }));
     const start = (q.page - 1) * q.pageSize;
@@ -141,11 +133,12 @@ async function main() {
   });
 
   app.get("/api/automations", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
+    const sortBy = assertAllowedSortBy(q.sortBy, ["createdAt", "updatedAt", "name", "nextRunAt", "enabled"], "createdAt");
     const page = await listAutomationsPage({
       page: q.page,
       pageSize: q.pageSize,
-      sortBy: q.sortBy ?? "createdAt",
+      sortBy,
       order: q.order,
       search: q.search,
       enabled: req.query.enabled ? String(req.query.enabled) : undefined,
@@ -181,11 +174,12 @@ async function main() {
   });
 
   app.get("/api/automations/runs", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
+    const sortBy = assertAllowedSortBy(q.sortBy, ["startedAt", "completedAt", "status", "automationId"], "startedAt");
     const page = await listAutomationRunsPage({
       page: q.page,
       pageSize: q.pageSize,
-      sortBy: q.sortBy ?? "startedAt",
+      sortBy,
       order: q.order,
       search: q.search,
       status: req.query.status ? String(req.query.status) : undefined,
@@ -194,11 +188,12 @@ async function main() {
   });
 
   app.get("/api/events", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
+    const sortBy = assertAllowedSortBy(q.sortBy, ["at", "source"], "at");
     const page = await listEventsPage({
       page: q.page,
       pageSize: q.pageSize,
-      sortBy: q.sortBy ?? "at",
+      sortBy,
       order: q.order,
       search: q.search,
       source: req.query.source ? String(req.query.source) : undefined,
@@ -248,11 +243,12 @@ async function main() {
   });
 
   app.get("/api/clients", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
+    const sortBy = assertAllowedSortBy(q.sortBy, ["createdAt", "updatedAt", "name", "status"], "createdAt");
     const page = await listClientsPage({
       page: q.page,
       pageSize: q.pageSize,
-      sortBy: q.sortBy ?? "createdAt",
+      sortBy,
       order: q.order,
       search: q.search,
       status: req.query.status ? String(req.query.status) : undefined,
@@ -281,11 +277,12 @@ async function main() {
   });
 
   app.get("/api/deals", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
+    const sortBy = assertAllowedSortBy(q.sortBy, ["updatedAt", "createdAt", "title", "stage", "amount"], "updatedAt");
     const page = await listDealsPage({
       page: q.page,
       pageSize: q.pageSize,
-      sortBy: q.sortBy ?? "updatedAt",
+      sortBy,
       order: q.order,
       search: q.search,
       stage: req.query.stage ? String(req.query.stage) : undefined,
@@ -316,11 +313,12 @@ async function main() {
   });
 
   app.get("/api/invoices", async (req, res) => {
-    const q = parsePageQuery(req);
+    const q = parseListQuery(req);
+    const sortBy = assertAllowedSortBy(q.sortBy, ["dueDate", "updatedAt", "number", "status", "amountDue"], "dueDate");
     const page = await listInvoicesPage({
       page: q.page,
       pageSize: q.pageSize,
-      sortBy: q.sortBy ?? "dueDate",
+      sortBy,
       order: q.order,
       search: q.search,
       status: req.query.status ? String(req.query.status) : undefined,
@@ -392,29 +390,32 @@ async function main() {
   });
 
   app.get("/api/page/finance", async (req, res) => {
+    const clientsQ = parseScopedListQuery(req, "clients");
+    const dealsQ = parseScopedListQuery(req, "deals");
+    const invoicesQ = parseScopedListQuery(req, "invoices");
     const [clients, deals, invoices] = await Promise.all([
       listClientsPage({
-        page: Number(req.query.clientsPage || 1),
-        pageSize: Number(req.query.clientsPageSize || 20),
-        sortBy: req.query.clientsSortBy ? String(req.query.clientsSortBy) : "createdAt",
-        order: req.query.clientsOrder === "asc" ? "asc" : "desc",
-        search: req.query.clientsSearch ? String(req.query.clientsSearch) : undefined,
+        page: clientsQ.page,
+        pageSize: clientsQ.pageSize,
+        sortBy: assertAllowedSortBy(clientsQ.sortBy, ["createdAt", "updatedAt", "name", "status"], "createdAt"),
+        order: clientsQ.order,
+        search: clientsQ.search,
         status: req.query.clientsStatus ? String(req.query.clientsStatus) : undefined,
       }),
       listDealsPage({
-        page: Number(req.query.dealsPage || 1),
-        pageSize: Number(req.query.dealsPageSize || 20),
-        sortBy: req.query.dealsSortBy ? String(req.query.dealsSortBy) : "updatedAt",
-        order: req.query.dealsOrder === "asc" ? "asc" : "desc",
-        search: req.query.dealsSearch ? String(req.query.dealsSearch) : undefined,
+        page: dealsQ.page,
+        pageSize: dealsQ.pageSize,
+        sortBy: assertAllowedSortBy(dealsQ.sortBy, ["updatedAt", "createdAt", "title", "stage", "amount"], "updatedAt"),
+        order: dealsQ.order,
+        search: dealsQ.search,
         stage: req.query.dealsStage ? String(req.query.dealsStage) : undefined,
       }),
       listInvoicesPage({
-        page: Number(req.query.invoicesPage || 1),
-        pageSize: Number(req.query.invoicesPageSize || 20),
-        sortBy: req.query.invoicesSortBy ? String(req.query.invoicesSortBy) : "dueDate",
-        order: req.query.invoicesOrder === "asc" ? "asc" : "desc",
-        search: req.query.invoicesSearch ? String(req.query.invoicesSearch) : undefined,
+        page: invoicesQ.page,
+        pageSize: invoicesQ.pageSize,
+        sortBy: assertAllowedSortBy(invoicesQ.sortBy, ["dueDate", "updatedAt", "number", "status", "amountDue"], "dueDate"),
+        order: invoicesQ.order,
+        search: invoicesQ.search,
         status: req.query.invoicesStatus ? String(req.query.invoicesStatus) : undefined,
       }),
     ]);
@@ -422,21 +423,23 @@ async function main() {
   });
 
   app.get("/api/page/automations", async (req, res) => {
+    const autosQ = parseScopedListQuery(req, "automations");
+    const runsQ = parseScopedListQuery(req, "runs");
     const [automations, runs] = await Promise.all([
       listAutomationsPage({
-        page: Number(req.query.automationsPage || 1),
-        pageSize: Number(req.query.automationsPageSize || 20),
-        sortBy: req.query.automationsSortBy ? String(req.query.automationsSortBy) : "createdAt",
-        order: req.query.automationsOrder === "asc" ? "asc" : "desc",
-        search: req.query.automationsSearch ? String(req.query.automationsSearch) : undefined,
+        page: autosQ.page,
+        pageSize: autosQ.pageSize,
+        sortBy: assertAllowedSortBy(autosQ.sortBy, ["createdAt", "updatedAt", "name", "nextRunAt", "enabled"], "createdAt"),
+        order: autosQ.order,
+        search: autosQ.search,
         enabled: req.query.automationsEnabled ? String(req.query.automationsEnabled) : undefined,
       }),
       listAutomationRunsPage({
-        page: Number(req.query.runsPage || 1),
-        pageSize: Number(req.query.runsPageSize || 20),
-        sortBy: req.query.runsSortBy ? String(req.query.runsSortBy) : "startedAt",
-        order: req.query.runsOrder === "asc" ? "asc" : "desc",
-        search: req.query.runsSearch ? String(req.query.runsSearch) : undefined,
+        page: runsQ.page,
+        pageSize: runsQ.pageSize,
+        sortBy: assertAllowedSortBy(runsQ.sortBy, ["startedAt", "completedAt", "status", "automationId"], "startedAt"),
+        order: runsQ.order,
+        search: runsQ.search,
         status: req.query.runsStatus ? String(req.query.runsStatus) : undefined,
       }),
     ]);
@@ -513,6 +516,20 @@ async function main() {
     }
   });
 
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (error instanceof ValidationError) {
+      res.status(400).json(err("VALIDATION_ERROR", error.message));
+      return;
+    }
+    console.error(error);
+    res.status(500).json(err("INTERNAL_ERROR", "internal server error"));
+  });
+
+  return app;
+}
+
+async function main() {
+  const app = await createApp();
   const server = createServer(app);
   const wss = new WebSocketServer({ server, path: "/ws" });
   wss.on("connection", (ws) => {
@@ -530,7 +547,9 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error("fatal", err);
-  process.exit(1);
-});
+if (process.env.NODE_ENV !== "test") {
+  main().catch((error) => {
+    console.error("fatal", error);
+    process.exit(1);
+  });
+}

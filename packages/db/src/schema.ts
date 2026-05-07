@@ -180,6 +180,9 @@ export const automations = pgTable(
   },
   (table) => ({
     byEnabledNextRun: index("automations_by_enabled_next_run_idx").on(table.enabled, table.nextRunAt),
+    byCreatedAt: index("automations_by_created_at_idx").on(table.createdAt),
+    byUpdatedAt: index("automations_by_updated_at_idx").on(table.updatedAt),
+    byName: index("automations_by_name_idx").on(table.name),
   }),
 );
 
@@ -200,6 +203,7 @@ export const automationRuns = pgTable(
   (table) => ({
     byAutomation: index("automation_runs_by_automation_idx").on(table.automationId),
     byStarted: index("automation_runs_by_started_idx").on(table.startedAt),
+    byStatusStarted: index("automation_runs_by_status_started_idx").on(table.status, table.startedAt),
   }),
 );
 
@@ -217,6 +221,9 @@ export const clients = pgTable(
   },
   (table) => ({
     byStatus: index("clients_by_status_idx").on(table.status),
+    byCreatedAt: index("clients_by_created_at_idx").on(table.createdAt),
+    byUpdatedAt: index("clients_by_updated_at_idx").on(table.updatedAt),
+    byName: index("clients_by_name_idx").on(table.name),
   }),
 );
 
@@ -239,6 +246,9 @@ export const deals = pgTable(
   (table) => ({
     byStageUpdated: index("deals_by_stage_updated_idx").on(table.stage, table.updatedAt),
     byClient: index("deals_by_client_idx").on(table.clientId),
+    byUpdatedAt: index("deals_by_updated_at_idx").on(table.updatedAt),
+    byCreatedAt: index("deals_by_created_at_idx").on(table.createdAt),
+    byTitle: index("deals_by_title_idx").on(table.title),
   }),
 );
 
@@ -265,6 +275,9 @@ export const invoices = pgTable(
     byDueStatus: index("invoices_by_due_status_idx").on(table.dueDate, table.status),
     byClient: index("invoices_by_client_idx").on(table.clientId),
     byDeal: index("invoices_by_deal_idx").on(table.dealId),
+    byUpdatedAt: index("invoices_by_updated_at_idx").on(table.updatedAt),
+    byNumber: index("invoices_by_number_idx").on(table.number),
+    byStatus: index("invoices_by_status_idx").on(table.status),
   }),
 );
 

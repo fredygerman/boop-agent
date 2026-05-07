@@ -23,6 +23,7 @@ import {
 } from "@boop/db";
 import { embed } from "./embeddings.js";
 import { computeNextRunAt } from "./schedule.js";
+import { assertAllowedSortBy, buildPageMeta, normalizePage, type PageMeta, type PageParams } from "./list-query.js";
 
 function id(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -393,34 +394,6 @@ function parseJsonArray(value: string | null | undefined): string[] {
   }
 }
 
-type PageParams = {
-  page?: number;
-  pageSize?: number;
-};
-
-type PageMeta = {
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-};
-
-function normalizePage(input: PageParams) {
-  const page = Math.max(1, input.page ?? 1);
-  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
-  const offset = (page - 1) * pageSize;
-  return { page, pageSize, offset };
-}
-
-function buildPageMeta(page: number, pageSize: number, total: number): PageMeta {
-  return {
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  };
-}
-
 
 export async function listAutomationsPage(input: PageParams & { search?: string; enabled?: string; sortBy?: string; order?: "asc" | "desc" }) {
   const { page, pageSize, offset } = normalizePage(input);
@@ -439,7 +412,8 @@ export async function listAutomationsPage(input: PageParams & { search?: string;
     nextRunAt: automations.nextRunAt,
     enabled: automations.enabled,
   };
-  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? automations.createdAt;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "createdAt");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db.select().from(automations).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
@@ -535,7 +509,8 @@ export async function listAutomationRunsPage(input: PageParams & { status?: stri
     status: automationRuns.status,
     automationId: automationRuns.automationId,
   };
-  const sortColumn = sortMap[input.sortBy ?? "startedAt"] ?? automationRuns.startedAt;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "startedAt");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db.select().from(automationRuns).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
@@ -720,7 +695,7 @@ export async function listEventsPage(input: PageParams & { source?: string; sear
     return true;
   });
 
-  const sortBy = input.sortBy ?? "at";
+  const sortBy = assertAllowedSortBy(input.sortBy, ["at", "source"], "at");
   const order = input.order === "asc" ? "asc" : "desc";
   filtered.sort((a, b) => {
     const left = sortBy === "source" ? a.source : a.at;
@@ -766,7 +741,8 @@ export async function listClientsPage(input: PageParams & { status?: string; sea
     name: clients.name,
     status: clients.status,
   };
-  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? clients.createdAt;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "createdAt");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db.select().from(clients).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
@@ -822,7 +798,8 @@ export async function listDealsPage(input: PageParams & { stage?: string; search
     stage: deals.stage,
     amount: deals.amount,
   };
-  const sortColumn = sortMap[input.sortBy ?? "updatedAt"] ?? deals.updatedAt;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "updatedAt");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db.select().from(deals).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
@@ -897,7 +874,8 @@ export async function listInvoicesPage(input: PageParams & { status?: string; se
     status: invoices.status,
     amountDue: invoices.amountDue,
   };
-  const sortColumn = sortMap[input.sortBy ?? "dueDate"] ?? invoices.dueDate;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "dueDate");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db.select().from(invoices).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
@@ -1030,7 +1008,8 @@ export async function listApprovalsPage(input: PageParams & { status?: string; c
     approvedBy: approvals.approvedBy,
     consumedAt: approvals.consumedAt,
   };
-  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? approvals.createdAt;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "createdAt");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db
@@ -1067,7 +1046,8 @@ export async function listPaymentRemindersPage(input: PageParams & { status?: st
     invoiceId: paymentReminders.invoiceId,
     channel: paymentReminders.channel,
   };
-  const sortColumn = sortMap[input.sortBy ?? "createdAt"] ?? paymentReminders.createdAt;
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "createdAt");
+  const sortColumn = sortMap[sortBy];
   const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
 
   const rows = await db
