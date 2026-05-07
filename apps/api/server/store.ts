@@ -10,6 +10,7 @@ import {
   conversations,
   deals,
   drafts,
+  eventSnapshots,
   executionAgents,
   invoices,
   memories,
@@ -31,7 +32,7 @@ function id(prefix: string): string {
 
 export type EventDTO = {
   id: string;
-  source: "message" | "agent_log" | "automation_run" | "usage" | "invoice" | "reminder" | "approval";
+  source: "message" | "agent_log" | "automation_run" | "usage" | "invoice" | "reminder" | "approval" | "event_snapshot";
   title: string;
   detail: string;
   at: string;
@@ -615,7 +616,7 @@ export async function releaseAutomationLease(automationId: string) {
 }
 
 export async function listEvents(limit = 200): Promise<EventDTO[]> {
-  const [messageRows, agentRows, runRows, usageRows, invoiceRows, reminderRows, approvalRows] = await Promise.all([
+  const [messageRows, agentRows, runRows, usageRows, invoiceRows, reminderRows, approvalRows, snapshotRows] = await Promise.all([
     db.select().from(messages).orderBy(desc(messages.createdAt)).limit(limit),
     db.select().from(agentLogs).orderBy(desc(agentLogs.createdAt)).limit(limit),
     db.select().from(automationRuns).orderBy(desc(automationRuns.startedAt)).limit(limit),
@@ -623,6 +624,7 @@ export async function listEvents(limit = 200): Promise<EventDTO[]> {
     db.select().from(invoices).orderBy(desc(invoices.updatedAt)).limit(limit),
     db.select().from(paymentReminders).orderBy(desc(paymentReminders.updatedAt)).limit(limit),
     db.select().from(approvals).orderBy(desc(approvals.createdAt)).limit(limit),
+    db.select().from(eventSnapshots).orderBy(desc(eventSnapshots.at)).limit(limit),
   ]);
 
   const events: EventDTO[] = [
@@ -674,6 +676,13 @@ export async function listEvents(limit = 200): Promise<EventDTO[]> {
       title: row.status === "pending" ? "approval_requested" : "approval_resolved",
       detail: `${row.actionType} for ${row.resourceId}`,
       at: (row.resolvedAt ?? row.createdAt).toISOString(),
+    })),
+    ...snapshotRows.map((row) => ({
+      id: `snapshot:${row.id}`,
+      source: "event_snapshot" as const,
+      title: row.title,
+      detail: row.detail,
+      at: row.at.toISOString(),
     })),
   ];
 

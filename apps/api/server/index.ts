@@ -13,6 +13,7 @@ import { preloadLocalModel } from "./embeddings.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
 import { ValidationError, assertAllowedSortBy, parseListQuery, parseScopedListQuery } from "./list-query.js";
 import { err, ok } from "./response.js";
+import { emitLog, newTraceId } from "./observability.js";
 import {
   createClient,
   createDeal,
@@ -69,7 +70,15 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
   });
 
   app.get("/ready", async (_req, res) => {
+    const traceId = newTraceId("ready");
     const ready = await runReadinessChecks();
+    await emitLog({
+      traceId,
+      component: "api.readiness",
+      severity: ready.ok ? "info" : "warn",
+      message: "readiness check",
+      data: ready as unknown as Record<string, unknown>,
+    });
     if (!ready.ok) {
       res.status(503).json(ready);
       return;
@@ -521,7 +530,13 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
       res.status(400).json(err("VALIDATION_ERROR", error.message));
       return;
     }
-    console.error(error);
+    void emitLog({
+      traceId: newTraceId("api_error"),
+      component: "api.errors",
+      severity: "error",
+      message: "unhandled api error",
+      data: { error: String(error) },
+    });
     res.status(500).json(err("INTERNAL_ERROR", "internal server error"));
   });
 

@@ -204,7 +204,7 @@ if (useNgrok && ngrokInstalled) {
 }
 
 // Wait for all the core services to be ready before printing the banner,
-// so the URL isn't dangled in front of the user while Convex is still booting.
+// so the URL isn't dangled in front of the user before the stack is ready.
 async function autoRegisterWebhook(publicUrl) {
   if (envVars.SENDBLUE_AUTO_WEBHOOK === "false") return;
   const webhookUrl = `${publicUrl}/sendblue/webhook`;

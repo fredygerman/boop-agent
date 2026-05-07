@@ -10,7 +10,6 @@
   ],
   "exclude": [
     "node_modules",
-    "convex/_generated",
     "server/automation-tools.ts",
     "server/automations.ts",
     "server/consolidation.ts",
@@ -19,7 +18,6 @@
     "server/memory/extract.ts",
     "server/memory/clean.ts",
     "server/proactive-email.ts",
-    "server/composio-webhook.ts",
-    "server/convex-client.ts"
+    "server/composio-webhook.ts"
   ]
 }

@@ -59,46 +59,10 @@ function writeEnv(path: string, env: Record<string, string>): void {
   writeFileSync(path, out.trim() + "\n");
 }
 
-function cleanConvexUrlEnv(path: string): void {
-  const envContent = readFileSync(path, "utf8");
-  const updated = envContent.replace(/^VITE_CONVEX_URL=.*(\r?\n)?/gm, "");
-  writeFileSync(path, updated);
-}
-
 function banner(s: string) {
   console.log("\n" + "━".repeat(60));
   console.log("  " + s);
   console.log("━".repeat(60));
-}
-
-async function runConvexDev(): Promise<void> {
-  // If CONVEX_DEPLOYMENT is already set, `convex dev` reuses that deployment.
-  // Only pass --configure new if this is a first-time setup — otherwise re-running
-  // setup would silently create a new project and abandon all existing data.
-  const existing = readEnv(ENV_PATH);
-  const args = existing.CONVEX_DEPLOYMENT
-    ? ["convex", "dev", "--once"]
-    : ["convex", "dev", "--once", "--configure", "new"];
-
-  if (!existing.CONVEX_DEPLOYMENT) {
-    // Remove VITE_CONVEX_URL from the env file to allow convex cli to populate it.
-    cleanConvexUrlEnv(ENV_PATH);
-  }
-
-  console.log(
-    `\nLaunching \`npx ${args.join(" ")}\` to configure your deployment.`,
-  );
-  console.log("Convex will open a browser window if you're not logged in.");
-  if (existing.CONVEX_DEPLOYMENT) {
-    console.log(`Reusing existing deployment: ${existing.CONVEX_DEPLOYMENT}`);
-  }
-
-  await new Promise<void>((resolvePromise, reject) => {
-    const child = spawn("npx", args, { stdio: "inherit", cwd: API_ROOT });
-    child.on("exit", (code) =>
-      code === 0 ? resolvePromise() : reject(new Error(`convex dev exited ${code}`)),
-    );
-  });
 }
 
 function hasBinary(name: string): Promise<boolean> {
@@ -325,12 +289,11 @@ async function main() {
 What this does:
   1. Pulls your Sendblue keys (via their CLI, or you paste them)
   2. Asks about your Claude model preference
-  3. Runs \`npx convex dev\` to create a Convex project
+  3. Writes a Postgres-first .env.local
   4. Writes .env.local
 
 Before you start:
   • A Claude Code subscription:    https://claude.com/code
-  • Convex account (free tier):    https://convex.dev
   • Sendblue (free on agent plan): https://sendblue.com
 `);
 
@@ -389,12 +352,6 @@ Before you start:
         name: "PORT",
         message: "Local server port",
         initial: existing.PORT ?? "3456",
-      },
-      {
-        type: "confirm",
-        name: "runConvex",
-        message: "Run `convex dev` now to configure your Convex deployment?",
-        initial: true,
       },
     ],
     {
@@ -490,7 +447,7 @@ how you want to generate embeddings:
   • Voyage — paid, ~$0.06/M tokens. Slightly stronger English retrieval.
   • OpenAI — paid, ~$0.13/M tokens. Comparable to Voyage.
 
-All three produce 1024-dim vectors (compatible with the same Convex index)
+All three produce 1024-dim vectors (compatible with the same pgvector index)
 so you can switch later by adding/removing the API key.
 `);
   const { embeddingProvider } = await prompts(
@@ -619,12 +576,10 @@ re-pasting into Sendblue every time. For a stable URL, pick one of:
   }
 
   const env: Record<string, string> = { ...existing, ...answers };
-  delete (env as any).runConvex;
   if (!env.PUBLIC_URL) env.PUBLIC_URL = `http://localhost:${env.PORT ?? "3456"}`;
-  // Clear stale / stub Convex values so `convex dev` can populate them freshly.
-  // (`convex dev` uses .convex/ to identify the deployment, not these env vars.)
-  if (env.CONVEX_URL?.includes("example.convex.cloud")) delete env.CONVEX_URL;
-  if (env.VITE_CONVEX_URL?.includes("example.convex.cloud")) delete env.VITE_CONVEX_URL;
+  delete env.CONVEX_URL;
+  delete env.VITE_CONVEX_URL;
+  delete (env as any).CONVEX_DEPLOYMENT;
   writeEnv(ENV_PATH, env);
 
   banner("Claude authentication");
@@ -638,33 +593,6 @@ If you haven't already:
 The Claude Agent SDK reads the credentials Claude Code saves on disk.
 You can override with ANTHROPIC_API_KEY in .env.local if you'd rather use an API key.
 `);
-
-  if (answers.runConvex) {
-    await runConvexDev();
-    const after = readEnv(ENV_PATH);
-
-    // CONVEX_URL or VITE_CONVEX_URL is written to .env.local as part of `convex dev`; derive CONVEX_URL from it
-    // if not available, fallback to deriving from CONVEX_DEPLOYMENT.
-    const deploymentMatch =
-      after.CONVEX_DEPLOYMENT?.match(/^([a-z]+):([\w-]+)/);
-
-    if (deploymentMatch) {
-      const url =
-        after.CONVEX_URL ||
-        after.VITE_CONVEX_URL ||
-        `https://${deploymentMatch[2]}.convex.cloud`;
-      if (after.CONVEX_URL !== url || after.VITE_CONVEX_URL !== url) {
-        writeEnv(ENV_PATH, {
-          ...after,
-          CONVEX_URL: url,
-          VITE_CONVEX_URL: url,
-        });
-        console.log(`\n✓ Synced CONVEX_URL + VITE_CONVEX_URL → ${url}`);
-      }
-    }
-  } else {
-    console.log("\nSkipped Convex. Run `npx convex dev` yourself when ready.");
-  }
 
   const port = answers.PORT ?? "3456";
   banner("You're set up. Here's how to actually run it.");
@@ -685,7 +613,7 @@ Then run ONE command:
 
   npm run dev
 
-That starts the server, Convex watcher, debug dashboard, AND ngrok all
+That starts the server, debug dashboard, AND ngrok all
 together — color-prefixed output so you can tell who's saying what. Once
 the tunnel is live, you'll see a banner with your public URL.
 
