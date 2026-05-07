@@ -1,11 +1,10 @@
 #!/usr/bin/env tsx
 import prompts from "prompts";
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseRuntimeEnv } from "@boop/config";
 
-const API_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
-const REPO_ROOT = resolve(API_ROOT, "../..");
+const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "../../..");
 const ENV_PATH = resolve(REPO_ROOT, ".env.local");
 const EXAMPLE_PATH = resolve(REPO_ROOT, ".env.example");
 
@@ -65,277 +64,101 @@ function banner(s: string) {
   console.log("━".repeat(60));
 }
 
-function hasBinary(name: string): Promise<boolean> {
-  return new Promise((ok) => {
-    const lookup = process.platform === "win32" ? "where" : "which";
-    const child = spawn(lookup, [name], { stdio: "ignore" });
-    child.on("exit", (code) => ok(code === 0));
-    child.on("error", () => ok(false));
-  });
-}
-
-function openInBrowser(url: string): void {
-  const cmd =
-    process.platform === "darwin"
-      ? "open"
-      : process.platform === "win32"
-        ? "start"
-        : "xdg-open";
-  try {
-    spawn(cmd, [url], { stdio: "ignore", detached: true }).unref();
-  } catch {
-    /* ignore — fall back to the printed URL */
-  }
-}
-
-function runInherit(cmd: string, args: string[]): Promise<void> {
-  return new Promise((ok, fail) => {
-    const child = spawn(cmd, args, { stdio: "inherit", cwd: API_ROOT });
-    child.on("exit", (code) =>
-      code === 0 ? ok() : fail(new Error(`${cmd} ${args.join(" ")} exited ${code}`)),
-    );
-    child.on("error", fail);
-  });
-}
-
-function runCapture(cmd: string, args: string[]): Promise<string> {
-  return new Promise((ok, fail) => {
-    const child = spawn(cmd, args, { stdio: ["inherit", "pipe", "pipe"], cwd: API_ROOT });
-    let out = "";
-    child.stdout.on("data", (d) => {
-      const s = d.toString();
-      out += s;
-      process.stdout.write(s);
-    });
-    child.stderr.on("data", (d) => process.stderr.write(d));
-    child.on("exit", (code) =>
-      code === 0 ? ok(out) : fail(new Error(`${cmd} exited ${code}`)),
-    );
-    child.on("error", fail);
-  });
-}
-
-async function sendblueInvoker(): Promise<{ cmd: string; leading: string[] }> {
-  if (await hasBinary("sendblue")) return { cmd: "sendblue", leading: [] };
-  return { cmd: "npx", leading: ["-y", "@sendblue/cli"] };
-}
-
-interface SendblueKeys {
-  apiKey?: string;
-  apiSecret?: string;
-  fromNumber?: string;
-}
-
-function parseSendblueKeys(output: string): SendblueKeys {
-  const clean = output.replace(/\x1b\[[0-9;]*m/g, "");
-  const keys: SendblueKeys = {};
-
-  try {
-    const json = JSON.parse(clean);
-    if (json.api_key_id || json.apiKeyId) keys.apiKey = json.api_key_id ?? json.apiKeyId;
-    if (json.api_secret_key || json.apiSecretKey)
-      keys.apiSecret = json.api_secret_key ?? json.apiSecretKey;
-    if (json.phone_number || json.phoneNumber)
-      keys.fromNumber = json.phone_number ?? json.phoneNumber;
-    if (keys.apiKey && keys.apiSecret) return keys;
-  } catch {
-    /* not json, fall through to text parsing */
-  }
-
-  const idMatch = clean.match(
-    /(?:API[- ]?Key[- ]?ID|sb[- ]?api[- ]?key[- ]?id|api_key_id|Key Id|API[- ]?Key)[:\s]+\"?([A-Za-z0-9_-]{16,})/i,
-  );
-  const secretMatch = clean.match(
-    /(?:Secret[- ]?Key|API[- ]?Secret|sb[- ]?api[- ]?secret[- ]?key|api_secret|Secret)[:\s]+\"?([A-Za-z0-9_-]{16,})/i,
-  );
-  const numMatch = clean.match(
-    /(?:Phone[- ]?Number|From[- ]?Number|number)[:\s]+\"?(\+?\d{10,15})/i,
-  );
-
-  if (idMatch) keys.apiKey = idMatch[1];
-  if (secretMatch) keys.apiSecret = secretMatch[1];
-  if (numMatch) keys.fromNumber = numMatch[1];
-  return keys;
-}
-
-function parseSendbluePhones(output: string): string[] {
-  const clean = output.replace(/\x1b\[[0-9;]*m/g, "");
-  const seen = new Set<string>();
-  const numbers: string[] = [];
-
-  try {
-    const json = JSON.parse(clean);
-    const lines = Array.isArray(json) ? json : (json.lines ?? json.numbers ?? []);
-    for (const entry of lines) {
-      const n = entry?.phone_number ?? entry?.phoneNumber ?? entry?.number ?? entry;
-      if (typeof n === "string" && /^\+?\d{10,15}$/.test(n.replace(/[^\d+]/g, ""))) {
-        const norm = n.startsWith("+") ? n : `+${n}`;
-        if (!seen.has(norm)) {
-          seen.add(norm);
-          numbers.push(norm);
-        }
-      }
-    }
-    if (numbers.length) return numbers;
-  } catch {
-    /* not JSON, fall through to text parsing */
-  }
-
-  // `sendblue lines` formats like "+1 (305) 336-9541".
-  for (const rawLine of clean.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith("+")) continue;
-    const match = line.match(/^\+[\d ()\-.]{9,25}/);
-    if (!match) continue;
-    const e164 = "+" + match[0].replace(/\D/g, "");
-    if (/^\+\d{10,15}$/.test(e164) && !seen.has(e164)) {
-      seen.add(e164);
-      numbers.push(e164);
-    }
-  }
-  return numbers;
-}
-
-async function importSendblueFromCli(): Promise<SendblueKeys | null> {
-  const { method } = await prompts(
-    {
-      type: "select",
-      name: "method",
-      message: "How do you want to configure Sendblue?",
-      choices: [
-        { title: "Use the Sendblue CLI (I'll run it — fastest)", value: "cli" },
-        { title: "Paste my API keys manually", value: "manual" },
-        { title: "Skip for now", value: "skip" },
-      ],
-      initial: 0,
-    },
-    {
-      onCancel: () => {
-        console.log("Setup cancelled.");
-        process.exit(1);
-      },
-    },
-  );
-
-  if (method === "manual") return null;
-  if (method === "skip") return { apiKey: "", apiSecret: "", fromNumber: "" };
-
-  const { account } = await prompts({
-    type: "select",
-    name: "account",
-    message: "Do you already have a Sendblue account?",
-    choices: [
-      { title: "Yes — log in", value: "login" },
-      { title: "No — create one with `sendblue setup`", value: "setup" },
-    ],
-    initial: 0,
-  });
-
-  const { cmd, leading } = await sendblueInvoker();
-
-  banner("Sendblue CLI");
-  try {
-    await runInherit(cmd, [...leading, account === "setup" ? "setup" : "login"]);
-    console.log("\nFetching your Sendblue keys…\n");
-    const output = await runCapture(cmd, [...leading, "show-keys"]);
-    const parsed = parseSendblueKeys(output);
-    if (!parsed.apiKey || !parsed.apiSecret) {
-      console.log(
-        `\nCouldn't auto-parse keys from the CLI output. I'll ask for them below — copy/paste from the output above.`,
-      );
-      return null;
-    }
-    console.log(`\n✓ Pulled your Sendblue keys from the CLI.`);
-
-    // `show-keys` doesn't include the phone number — it lives in `sendblue lines`.
-    if (!parsed.fromNumber) {
-      try {
-        console.log("\nFetching your provisioned number…\n");
-        const linesOutput = await runCapture(cmd, [...leading, "lines"]);
-        const phones = parseSendbluePhones(linesOutput);
-        if (phones.length === 1) {
-          parsed.fromNumber = phones[0];
-          console.log(`\n✓ Using ${phones[0]} as SENDBLUE_FROM_NUMBER.`);
-        } else if (phones.length > 1) {
-          const { pickedNumber } = await prompts({
-            type: "select",
-            name: "pickedNumber",
-            message: "You have multiple Sendblue numbers — which one should Boop reply from?",
-            choices: phones.map((p) => ({ title: p, value: p })),
-            initial: 0,
-          });
-          if (pickedNumber) parsed.fromNumber = pickedNumber;
-        } else {
-          console.log(
-            `\n⚠ No provisioned numbers found in \`sendblue lines\`. I'll ask for one below.`,
-          );
-        }
-      } catch (err) {
-        console.log(`\n⚠ \`sendblue lines\` failed: ${err}. I'll ask for the number below.`);
-      }
-    }
-    return parsed;
-  } catch (err) {
-    console.log(`\n⚠ Sendblue CLI failed: ${err}`);
-    console.log(`Falling back to manual prompts.`);
-    return null;
-  }
-}
-
 async function main() {
   banner("boop-agent setup");
 
   console.log(`
 What this does:
-  1. Pulls your Sendblue keys (via their CLI, or you paste them)
-  2. Asks about your Claude model preference
-  3. Writes a Postgres-first .env.local
-  4. Writes .env.local
+  1. Asks for the required Postgres, Resend, and S3-compatible storage values
+  2. Asks for basic local runtime settings
+  3. Writes a clean Postgres-first .env.local
 
 Before you start:
-  • A Claude Code subscription:    https://claude.com/code
-  • Sendblue (free on agent plan): https://sendblue.com
+  • Postgres database with pgvector available
+  • Resend API key and sender email
+  • S3-compatible bucket credentials
+  • Claude Code login, or ANTHROPIC_API_KEY if you prefer API-key auth
 `);
 
   const existing = readEnv(ENV_PATH);
-  const cli = await importSendblueFromCli();
-
-  const sendblueDefaults = {
-    SENDBLUE_API_KEY: cli?.apiKey ?? existing.SENDBLUE_API_KEY ?? "",
-    SENDBLUE_API_SECRET: cli?.apiSecret ?? existing.SENDBLUE_API_SECRET ?? "",
-    SENDBLUE_FROM_NUMBER: cli?.fromNumber ?? existing.SENDBLUE_FROM_NUMBER ?? "",
+  const required = (label: string) => (value: string) =>
+    value.trim() ? true : `${label} is required for the Postgres-native runtime`;
+  const validUrl = (label: string) => (value: string) => {
+    if (!value.trim()) return `${label} is required for the Postgres-native runtime`;
+    try {
+      new URL(value);
+      return true;
+    } catch {
+      return `${label} must be a valid URL`;
+    }
   };
-
-  const sendbluePrompts = [] as any[];
-  if (!sendblueDefaults.SENDBLUE_API_KEY) {
-    sendbluePrompts.push({
-      type: "text",
-      name: "SENDBLUE_API_KEY",
-      message: "Sendblue API key id (sb-api-key-id value)",
-      initial: "",
-    });
-  }
-  if (!sendblueDefaults.SENDBLUE_API_SECRET) {
-    sendbluePrompts.push({
-      type: "password",
-      name: "SENDBLUE_API_SECRET",
-      message: "Sendblue API secret",
-      initial: "",
-    });
-  }
-  if (!sendblueDefaults.SENDBLUE_FROM_NUMBER) {
-    sendbluePrompts.push({
-      type: "text",
-      name: "SENDBLUE_FROM_NUMBER",
-      message:
-        "Your Sendblue-provisioned number (the one people text TO, e.g. +14695551234). Required by Sendblue.",
-      initial: "",
-    });
-  }
+  const validEmail = (label: string) => (value: string) =>
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? true : `${label} must be a valid email`;
 
   const answers = await prompts(
     [
-      ...sendbluePrompts,
+      {
+        type: "text",
+        name: "DATABASE_URL",
+        message: "Postgres connection string",
+        initial: existing.DATABASE_URL ?? "postgres://postgres:postgres@localhost:5432/boop_agent",
+        validate: required("DATABASE_URL"),
+      },
+      {
+        type: "password",
+        name: "RESEND_API_KEY",
+        message: "Resend API key",
+        initial: existing.RESEND_API_KEY ?? "",
+        validate: required("RESEND_API_KEY"),
+      },
+      {
+        type: "text",
+        name: "RESEND_FROM_EMAIL",
+        message: "Resend sender email",
+        initial: existing.RESEND_FROM_EMAIL ?? "",
+        validate: validEmail("RESEND_FROM_EMAIL"),
+      },
+      {
+        type: "text",
+        name: "S3_ENDPOINT",
+        message: "S3-compatible endpoint URL",
+        initial: existing.S3_ENDPOINT ?? "",
+        validate: validUrl("S3_ENDPOINT"),
+      },
+      {
+        type: "text",
+        name: "S3_REGION",
+        message: "S3 region",
+        initial: existing.S3_REGION ?? "auto",
+        validate: required("S3_REGION"),
+      },
+      {
+        type: "text",
+        name: "S3_BUCKET",
+        message: "S3 bucket name",
+        initial: existing.S3_BUCKET ?? "",
+        validate: required("S3_BUCKET"),
+      },
+      {
+        type: "text",
+        name: "S3_ACCESS_KEY_ID",
+        message: "S3 access key id",
+        initial: existing.S3_ACCESS_KEY_ID ?? "",
+        validate: required("S3_ACCESS_KEY_ID"),
+      },
+      {
+        type: "password",
+        name: "S3_SECRET_ACCESS_KEY",
+        message: "S3 secret access key",
+        initial: existing.S3_SECRET_ACCESS_KEY ?? "",
+        validate: required("S3_SECRET_ACCESS_KEY"),
+      },
+      {
+        type: "confirm",
+        name: "S3_FORCE_PATH_STYLE",
+        message: "Use S3 path-style addressing? (often true for MinIO/R2)",
+        initial: existing.S3_FORCE_PATH_STYLE === "true",
+      },
       {
         type: "select",
         name: "BOOP_MODEL",
@@ -352,6 +175,14 @@ Before you start:
         name: "PORT",
         message: "Local server port",
         initial: existing.PORT ?? "3456",
+        validate: required("PORT"),
+      },
+      {
+        type: "text",
+        name: "PUBLIC_URL",
+        message: "Public API URL",
+        initial: existing.PUBLIC_URL ?? `http://localhost:${existing.PORT ?? "3456"}`,
+        validate: validUrl("PUBLIC_URL"),
       },
     ],
     {
@@ -362,224 +193,13 @@ Before you start:
     },
   );
 
-  // Merge CLI-sourced defaults with what the user answered (answer wins).
-  Object.assign(answers, {
-    SENDBLUE_API_KEY: answers.SENDBLUE_API_KEY ?? sendblueDefaults.SENDBLUE_API_KEY,
-    SENDBLUE_API_SECRET: answers.SENDBLUE_API_SECRET ?? sendblueDefaults.SENDBLUE_API_SECRET,
-    SENDBLUE_FROM_NUMBER: answers.SENDBLUE_FROM_NUMBER ?? sendblueDefaults.SENDBLUE_FROM_NUMBER,
-  });
-
-  // ---- Composio API key ---------------------------------------------------
-  banner("Composio — integrations (Gmail, Slack, GitHub, Linear, 1000+ more)");
-  const composioSettingsUrl = "https://platform.composio.dev/settings";
-  const existingComposio = existing.COMPOSIO_API_KEY ?? "";
-  const { composioMode } = await prompts(
-    {
-      type: "select",
-      name: "composioMode",
-      message: existingComposio
-        ? "Composio API key detected. Keep it or replace?"
-        : "Configure Composio now? (needed to connect any integration)",
-      choices: existingComposio
-        ? [
-            { title: "Keep existing key", value: "keep" },
-            { title: "Replace (opens the Composio dashboard)", value: "replace" },
-            { title: "Skip", value: "skip" },
-          ]
-        : [
-            { title: "Yes — open the Composio dashboard and paste my key", value: "replace" },
-            { title: "Skip for now", value: "skip" },
-          ],
-      initial: 0,
-    },
-    {
-      onCancel: () => {
-        console.log("Setup cancelled.");
-        process.exit(1);
-      },
-    },
-  );
-
-  if (composioMode === "replace") {
-    console.log(`\nOpening ${composioSettingsUrl} — grab your API key there.`);
-    console.log(`(If the browser doesn't open, copy the URL above.)\n`);
-    openInBrowser(composioSettingsUrl);
-    const { COMPOSIO_API_KEY } = await prompts(
-      {
-        type: "password",
-        name: "COMPOSIO_API_KEY",
-        message: "Paste your Composio API key (leave blank to skip):",
-        initial: "",
-      },
-      {
-        onCancel: () => {
-          console.log("Setup cancelled.");
-          process.exit(1);
-        },
-      },
-    );
-    (answers as any).COMPOSIO_API_KEY = COMPOSIO_API_KEY || existingComposio;
-  } else if (composioMode === "keep") {
-    (answers as any).COMPOSIO_API_KEY = existingComposio;
-  } else {
-    (answers as any).COMPOSIO_API_KEY = existingComposio;
-    console.log(
-      `\nSkipped. Add COMPOSIO_API_KEY to .env.local later to enable integrations.`,
-    );
-  }
-
-  // ---- Embedding provider --------------------------------------------------
-  banner("Memory search — embedding provider");
-  const existingVoyage = existing.VOYAGE_API_KEY ?? "";
-  const existingOpenai = existing.OPENAI_API_KEY ?? "";
-  const inferredCurrent = existingVoyage
-    ? "voyage"
-    : existingOpenai
-      ? "openai"
-      : "local";
-  console.log(`
-Boop's recall() searches your stored memories by semantic similarity. Pick
-how you want to generate embeddings:
-
-  • Local  — free, runs in-process via @huggingface/transformers
-            (Xenova/bge-large-en-v1.5, 1024-dim). First run downloads
-            ~440MB and caches forever. No API key.
-  • Voyage — paid, ~$0.06/M tokens. Slightly stronger English retrieval.
-  • OpenAI — paid, ~$0.13/M tokens. Comparable to Voyage.
-
-All three produce 1024-dim vectors (compatible with the same pgvector index)
-so you can switch later by adding/removing the API key.
-`);
-  const { embeddingProvider } = await prompts(
-    {
-      type: "select",
-      name: "embeddingProvider",
-      message: "Which embedding provider should boop use?",
-      choices: [
-        { title: "Local (free, recommended)", value: "local" },
-        { title: "Voyage (paid — I have a key)", value: "voyage" },
-        { title: "OpenAI (paid — I have a key)", value: "openai" },
-      ],
-      initial:
-        inferredCurrent === "voyage" ? 1 : inferredCurrent === "openai" ? 2 : 0,
-    },
-    {
-      onCancel: () => {
-        console.log("Setup cancelled.");
-        process.exit(1);
-      },
-    },
-  );
-
-  if (embeddingProvider === "voyage") {
-    const { VOYAGE_API_KEY } = await prompts({
-      type: "password",
-      name: "VOYAGE_API_KEY",
-      message: "Paste your Voyage API key (https://dash.voyageai.com):",
-      initial: existingVoyage,
-    });
-    (answers as any).VOYAGE_API_KEY = VOYAGE_API_KEY || "";
-    (answers as any).OPENAI_API_KEY = "";
-  } else if (embeddingProvider === "openai") {
-    const { OPENAI_API_KEY } = await prompts({
-      type: "password",
-      name: "OPENAI_API_KEY",
-      message: "Paste your OpenAI API key:",
-      initial: existingOpenai,
-    });
-    (answers as any).OPENAI_API_KEY = OPENAI_API_KEY || "";
-    (answers as any).VOYAGE_API_KEY = "";
-  } else {
-    // Local — clear any stale paid keys so embeddings.ts falls through to
-    // the local provider on next start.
-    (answers as any).VOYAGE_API_KEY = "";
-    (answers as any).OPENAI_API_KEY = "";
-
-    const { preload } = await prompts({
-      type: "confirm",
-      name: "preload",
-      message:
-        "Pre-download the local model now? (~440MB, ~30s on broadband — saves the wait on first recall)",
-      initial: true,
-    });
-    if (preload) {
-      console.log("\nDownloading Xenova/bge-large-en-v1.5… (Ctrl+C to skip)\n");
-      try {
-        await runInherit("npx", ["tsx", "scripts/preload-embeddings.ts"]);
-        console.log("✓ Local model cached.");
-      } catch (err) {
-        console.warn(
-          "Preload failed — model will download on first recall instead.",
-          err instanceof Error ? err.message : err,
-        );
-      }
-    }
-  }
-
-  // ---- Tunnel configuration ------------------------------------------------
-  banner("Tunnel — public URL for Sendblue to reach your server");
-  console.log(`
-ngrok's FREE plan gives you a NEW public URL every restart, which means
-re-pasting into Sendblue every time. For a stable URL, pick one of:
-
-  1. Free ngrok             (fine for testing / demos — re-paste each restart)
-  2. ngrok RESERVED domain  (paid — stays the same across restarts)
-  3. Cloudflare Tunnel / other static tunnel you set up yourself
-`);
-
-  const { tunnelChoice } = await prompts(
-    {
-      type: "select",
-      name: "tunnelChoice",
-      message: "Which option are you using?",
-      choices: [
-        { title: "Free ngrok — I'll paste a new URL each restart", value: "free" },
-        { title: "ngrok reserved domain (paid)", value: "ngrok-domain" },
-        { title: "Cloudflare Tunnel or another stable URL", value: "static" },
-      ],
-      initial: 0,
-    },
-    {
-      onCancel: () => {
-        console.log("Setup cancelled.");
-        process.exit(1);
-      },
-    },
-  );
-
-  if (tunnelChoice === "ngrok-domain") {
-    const { NGROK_DOMAIN } = await prompts({
-      type: "text",
-      name: "NGROK_DOMAIN",
-      message: "Your ngrok reserved domain (e.g. boop.ngrok.app, no https://):",
-      initial: existing.NGROK_DOMAIN ?? "",
-    });
-    const clean = (NGROK_DOMAIN ?? "").replace(/^https?:\/\//, "").replace(/\/$/, "");
-    if (clean) {
-      (answers as any).NGROK_DOMAIN = clean;
-      (answers as any).PUBLIC_URL = `https://${clean}`;
-    }
-  } else if (tunnelChoice === "static") {
-    const { PUBLIC_URL } = await prompts({
-      type: "text",
-      name: "PUBLIC_URL",
-      message: "Your stable public URL (e.g. https://boop.mydomain.com):",
-      initial: existing.PUBLIC_URL ?? "",
-    });
-    if (PUBLIC_URL) {
-      (answers as any).PUBLIC_URL = PUBLIC_URL.replace(/\/$/, "");
-      (answers as any).NGROK_DOMAIN = "";
-    }
-  } else {
-    // free ngrok — clear any stale domain and keep PUBLIC_URL at the localhost default
-    (answers as any).NGROK_DOMAIN = "";
-  }
-
-  const env: Record<string, string> = { ...existing, ...answers };
-  if (!env.PUBLIC_URL) env.PUBLIC_URL = `http://localhost:${env.PORT ?? "3456"}`;
-  delete env.CONVEX_URL;
-  delete env.VITE_CONVEX_URL;
-  delete (env as any).CONVEX_DEPLOYMENT;
+  const env: Record<string, string> = {
+    ...existing,
+    ...answers,
+    S3_FORCE_PATH_STYLE: answers.S3_FORCE_PATH_STYLE ? "true" : "false",
+  };
+  env.PUBLIC_URL = env.PUBLIC_URL.replace(/\/$/, "");
+  parseRuntimeEnv(env);
   writeEnv(ENV_PATH, env);
 
   banner("Claude authentication");
@@ -594,52 +214,27 @@ The Claude Agent SDK reads the credentials Claude Code saves on disk.
 You can override with ANTHROPIC_API_KEY in .env.local if you'd rather use an API key.
 `);
 
-  const port = answers.PORT ?? "3456";
   banner("You're set up. Here's how to actually run it.");
   console.log(`
-Before you start: install ngrok (one-time).
+Next:
 
-  brew install ngrok                           # macOS
-  # or download:  https://ngrok.com/download
-  ngrok config add-authtoken <your-token>      # free at https://dashboard.ngrok.com
+  pnpm db:migrate
+  pnpm db:smoke
+  pnpm dev
 
-⚠ ngrok's FREE plan gives you a NEW URL every restart. That means
-  re-pasting into Sendblue every time.  For anything beyond a demo,
-  use a stable URL:
-    • ngrok paid plan (reserved domain), or
-    • Cloudflare Tunnel: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/
+In a second terminal, start the worker:
 
-Then run ONE command:
-
-  npm run dev
-
-That starts the server, debug dashboard, AND ngrok all
-together — color-prefixed output so you can tell who's saying what. Once
-the tunnel is live, you'll see a banner with your public URL.
-
-Wire up Sendblue (one-time, takes ~30 seconds):
-
-  1. Copy the "Sendblue webhook" URL printed by ngrok.
-  2. Sendblue dashboard → API Settings → Webhook Configuration
-  3. Add it as an INBOUND MESSAGE webhook.
-  4. Paste the URL. Save.
+  pnpm worker:dev
 
 Test it:
-  • Open http://localhost:5173 for the debug dashboard (Chat tab works
-    without Sendblue).
-  • Or text your Sendblue number from a different phone. The agent replies.
+  • API health:     http://localhost:${env.PORT}/health
+  • API readiness:  http://localhost:${env.PORT}/ready
+  • Dashboard:      http://localhost:5173
 
-Gotcha to double-check:
-  SENDBLUE_FROM_NUMBER in .env.local must be your Sendblue-provisioned
-  number (the one people text TO), NOT your personal cell. Sendblue
-  rejects sends with "Cannot send messages to self" or "missing required
-  parameter: from_number" otherwise.
-
-Integrations (via Composio):
-  1. Set COMPOSIO_API_KEY in .env.local (get one at https://app.composio.dev/developers?utm_source=chris&utm_medium=youtube&utm_campaign=collab).
-  2. Open the debug dashboard → Connections tab.
-  3. Click Connect on any toolkit (Gmail, Slack, GitHub, Linear, Notion, …).
-  4. Composio handles OAuth; the toolkit becomes available to the agent.
+Optional later:
+  • Add SENDBLUE_* values if you want iMessage/SMS access.
+  • Add COMPOSIO_API_KEY if you want hosted integrations.
+  • Add VOYAGE_API_KEY or OPENAI_API_KEY if you prefer paid embeddings over local fallback.
 `);
 }
 

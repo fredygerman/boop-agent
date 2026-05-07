@@ -91,7 +91,7 @@ function stripAnsi(s) {
 
 function printNoUpstreamHint() {
   console.log(
-    `${C.dim}  ℹ Tip: set up upstream for new-version checks on \`npm run dev\`:
+    `${C.dim}  ℹ Tip: set up upstream for new-version checks on \`pnpm dev\`:
      ${C.bold}git remote add upstream https://github.com/raroque/boop-agent.git${C.reset}${C.dim}
      Then \`claude\` → \`/upgrade-boop\` whenever upstream has changes.${C.reset}
 `,

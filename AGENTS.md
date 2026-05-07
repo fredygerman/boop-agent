@@ -1,9 +1,9 @@
-<!-- convex-ai-start -->
-This project uses [Convex](https://convex.dev) as its backend.
+This project is Postgres-native.
 
-When working on Convex code (for example with Codex or Claude), **read `convex/_generated/ai/guidelines.md` first** for project-specific rules on using Convex APIs and patterns. These rules override generic Convex assumptions from model training.
+When working on persistence, use the Drizzle schema and repositories in:
 
-If `convex/_generated/ai/guidelines.md` is missing, generate it by running `npx convex dev` (or run `npx convex codegen` if your setup supports it), then re-open the file before making Convex changes.
+- `packages/db`
+- `apps/api/server/store.ts`
 
-Optional Convex agent helper files can be installed with `npx convex ai-files install`.
-<!-- convex-ai-end -->
+Runtime services should fail fast through the shared env contract in `packages/config`.
+Do not add another database/backend runtime unless the project explicitly plans it.

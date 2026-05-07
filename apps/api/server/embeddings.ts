@@ -1,7 +1,7 @@
 /**
  * Thin embeddings wrapper. Tries Voyage → OpenAI → local Transformers.js
  * (Xenova/bge-large-en-v1.5). All three produce 1024-dim vectors so the
- * Convex vector index stays compatible regardless of which provider runs.
+ * pgvector index stays compatible regardless of which provider runs.
  *
  * Local fallback ensures `recall()` always works — no API key required.
  * First local call downloads ~440MB and caches in ~/.cache/huggingface.
@@ -100,7 +100,7 @@ async function embedLocal(text: string): Promise<number[]> {
   const out = await ext(text, { pooling: "mean", normalize: true });
   // Tensor → number[]. BGE-large outputs 1024 floats; verify shape so a
   // future model swap doesn't silently produce mis-sized vectors that the
-  // Convex vector index would reject.
+  // pgvector index would reject.
   const arr = Array.from(out.data as ArrayLike<number>);
   if (arr.length !== DIMENSIONS) {
     throw new Error(

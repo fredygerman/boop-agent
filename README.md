@@ -2,7 +2,7 @@
 
 Postgres-native personal operations agent with a web dashboard, worker scheduler, memory recall, finance workflows, hosted integrations, Resend email notifications, and S3-compatible storage.
 
-The current project is designed to run directly on Postgres. You do not need any previous backend, exported data, or legacy service connection to start using it.
+The current project is designed to run directly on Postgres. You do not need any previous backend or exported data to start using it.
 
 ## What It Does
 
@@ -34,7 +34,13 @@ Install dependencies:
 pnpm install
 ```
 
-Create `.env.local` from `.env.example` and set the required values:
+Create `.env.local` interactively:
+
+```bash
+pnpm setup
+```
+
+Or copy `.env.example` manually and set the required values:
 
 ```bash
 DATABASE_URL=postgres://...

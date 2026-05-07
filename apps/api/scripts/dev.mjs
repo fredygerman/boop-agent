@@ -128,7 +128,7 @@ function showBanner(url, stable) {
   const from = envVars.SENDBLUE_FROM_NUMBER;
   const fromLine = from
     ? `  📱 Text this Sendblue number:  ${from}  (from a DIFFERENT phone)`
-    : `  ⚠ SENDBLUE_FROM_NUMBER is not set — outbound sends will fail.\n     Run: npm run sendblue:sync   (pulls it from the Sendblue CLI)`;
+    : `  ⚠ SENDBLUE_FROM_NUMBER is not set — outbound sends will fail.\n     Run: pnpm sendblue:sync   (pulls it from the Sendblue CLI)`;
 
   const headline = stable
     ? `your STABLE public URL is live.`
@@ -137,7 +137,7 @@ function showBanner(url, stable) {
     ? ``
     : `\n${C.dim}  ℹ The inbound webhook above was registered with Sendblue automatically.
     Set SENDBLUE_AUTO_WEBHOOK=false in .env.local to disable, or pick a
-    stable URL (ngrok paid / Cloudflare Tunnel) via \`npm run setup\`.${C.reset}\n`;
+    stable URL (ngrok paid / Cloudflare Tunnel) via \`pnpm setup\`.${C.reset}\n`;
   const guide = stable
     ? `\n  → First time? Sendblue dashboard → API Settings → Webhook\n    Configuration → add ${webhook} as INBOUND MESSAGE.\n`
     : ``;

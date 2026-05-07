@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 // Tiny one-shot to download + warm the local embedding model. Used by
-// `npm run setup` and by the user manually if they want to pre-cache.
+// the user manually if they want to pre-cache.
 import { embed } from "../server/embeddings.js";
 
 async function main() {

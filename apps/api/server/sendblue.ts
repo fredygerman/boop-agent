@@ -64,7 +64,7 @@ export async function sendImessage(toNumber: string, text: string): Promise<void
   const from = normalizeE164(process.env.SENDBLUE_FROM_NUMBER);
   if (!from) {
     console.error(
-      `[sendblue] SENDBLUE_FROM_NUMBER is not set. Run \`npm run sendblue:sync\` (pulls it from \`sendblue lines\`) or paste your provisioned number into .env.local, then restart \`npm run dev\`.`,
+      `[sendblue] SENDBLUE_FROM_NUMBER is not set. Run \`pnpm sendblue:sync\` (pulls it from \`sendblue lines\`) or paste your provisioned number into .env.local, then restart \`pnpm dev\`.`,
     );
     return;
   }
@@ -88,7 +88,7 @@ export async function sendImessage(toNumber: string, text: string): Promise<void
         );
       } else if (body.includes("This phone number is not defined")) {
         console.error(
-          `[sendblue] → Sendblue doesn't recognize from_number=${from}. Run \`npm run sendblue:sync\` to pull the correct one from \`sendblue lines\`, then restart the server.`,
+          `[sendblue] → Sendblue doesn't recognize from_number=${from}. Run \`pnpm sendblue:sync\` to pull the correct one from \`sendblue lines\`, then restart the server.`,
         );
       }
     } else {
