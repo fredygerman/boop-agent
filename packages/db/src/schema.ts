@@ -27,6 +27,27 @@ export const messages = pgTable(
   }),
 );
 
+export const conversationEvents = pgTable(
+  "conversation_events",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    conversationId: varchar("conversation_id", { length: 64 })
+      .notNull()
+      .references(() => conversations.id),
+    turnId: varchar("turn_id", { length: 64 }),
+    type: varchar("type", { length: 32 }).notNull(),
+    resourceType: varchar("resource_type", { length: 64 }),
+    resourceId: varchar("resource_id", { length: 64 }),
+    payload: text("payload").notNull().default("{}"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byConversation: index("conversation_events_by_conversation_idx").on(table.conversationId, table.createdAt),
+    byConversationTurn: index("conversation_events_by_conversation_turn_idx").on(table.conversationId, table.turnId),
+    byResource: index("conversation_events_by_resource_idx").on(table.resourceType, table.resourceId),
+  }),
+);
+
 export const executionAgents = pgTable("execution_agents", {
   id: varchar("id", { length: 64 }).primaryKey(),
   conversationId: varchar("conversation_id", { length: 64 }),
@@ -373,6 +394,67 @@ export const paymentReminders = pgTable(
   }),
 );
 
+export const transactions = pgTable(
+  "transactions",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    userId: varchar("user_id", { length: 64 }).references(() => users.id),
+    clientId: varchar("client_id", { length: 64 }).references(() => clients.id),
+    invoiceId: varchar("invoice_id", { length: 64 }).references(() => invoices.id),
+    type: varchar("type", { length: 24 }).notNull(),
+    amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("USD"),
+    category: text("category"),
+    counterparty: text("counterparty"),
+    description: text("description"),
+    paymentMethod: text("payment_method"),
+    source: varchar("source", { length: 24 }).notNull().default("manual"),
+    status: varchar("status", { length: 24 }).notNull().default("posted"),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byOccurredAt: index("transactions_by_occurred_at_idx").on(table.occurredAt),
+    byTypeOccurred: index("transactions_by_type_occurred_idx").on(table.type, table.occurredAt),
+    byClient: index("transactions_by_client_idx").on(table.clientId),
+    byInvoice: index("transactions_by_invoice_idx").on(table.invoiceId),
+    byUserOccurred: index("transactions_by_user_occurred_idx").on(table.userId, table.occurredAt),
+  }),
+);
+
+export const actionProposals = pgTable(
+  "action_proposals",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    conversationId: varchar("conversation_id", { length: 64 }).notNull(),
+    userId: varchar("user_id", { length: 64 }).references(() => users.id),
+    category: varchar("category", { length: 32 }).notNull(),
+    actionType: varchar("action_type", { length: 64 }).notNull(),
+    resourceType: varchar("resource_type", { length: 64 }),
+    resourceId: varchar("resource_id", { length: 64 }),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    payload: text("payload").notNull(),
+    before: text("before"),
+    after: text("after"),
+    riskLevel: varchar("risk_level", { length: 16 }).notNull().default("low"),
+    status: varchar("status", { length: 24 }).notNull().default("pending"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by"),
+    executionResult: text("execution_result"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byUserStatus: index("action_proposals_by_user_status_idx").on(table.userId, table.status),
+    byConversationStatus: index("action_proposals_by_conversation_status_idx").on(table.conversationId, table.status),
+    byStatusCreated: index("action_proposals_by_status_created_idx").on(table.status, table.createdAt),
+    byResource: index("action_proposals_by_resource_idx").on(table.resourceType, table.resourceId),
+  }),
+);
+
 export const auditLogs = pgTable(
   "audit_logs",
   {
@@ -387,5 +469,148 @@ export const auditLogs = pgTable(
   (table) => ({
     byEntity: index("audit_logs_by_entity_idx").on(table.entityType, table.entityId),
     byAction: index("audit_logs_by_action_idx").on(table.action),
+  }),
+);
+
+export const users = pgTable(
+  "users",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    email: text("email").notNull().unique(),
+    name: text("name").notNull(),
+    emailVerified: integer("email_verified").notNull().default(0),
+    image: text("image"),
+    role: varchar("role", { length: 32 }).notNull().default("owner"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byEmail: index("users_by_email_idx").on(table.email),
+  }),
+);
+
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: varchar("id", { length: 128 }).primaryKey(),
+    userId: varchar("user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id),
+    token: text("token").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byUser: index("sessions_by_user_idx").on(table.userId),
+    byExpires: index("sessions_by_expires_idx").on(table.expiresAt),
+  }),
+);
+
+export const accounts = pgTable(
+  "accounts",
+  {
+    id: varchar("id", { length: 128 }).primaryKey(),
+    userId: varchar("user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id),
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    password: text("password"),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byUser: index("accounts_by_user_idx").on(table.userId),
+    byProviderAccount: index("accounts_by_provider_account_idx").on(table.providerId, table.accountId),
+  }),
+);
+
+export const verifications = pgTable(
+  "verifications",
+  {
+    id: varchar("id", { length: 128 }).primaryKey(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byIdentifier: index("verifications_by_identifier_idx").on(table.identifier),
+    byExpires: index("verifications_by_expires_idx").on(table.expiresAt),
+  }),
+);
+
+export const generalReminders = pgTable(
+  "general_reminders",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    userId: varchar("user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id),
+    title: text("title").notNull(),
+    detail: text("detail"),
+    status: varchar("status", { length: 24 }).notNull().default("pending"),
+    dueAt: timestamp("due_at", { withTimezone: true }).notNull(),
+    snoozedUntil: timestamp("snoozed_until", { withTimezone: true }),
+    notifyEmail: integer("notify_email").notNull().default(1),
+    notifyPush: integer("notify_push").notNull().default(1),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    retries: integer("retries").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byUserCreated: index("general_reminders_by_user_created_idx").on(table.userId, table.createdAt),
+    byStatusDue: index("general_reminders_by_status_due_idx").on(table.status, table.dueAt),
+    bySnoozedUntil: index("general_reminders_by_snoozed_until_idx").on(table.snoozedUntil),
+  }),
+);
+
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    userId: varchar("user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id),
+    sourceType: varchar("source_type", { length: 32 }).notNull(),
+    sourceId: varchar("source_id", { length: 64 }).notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byUserCreated: index("notifications_by_user_created_idx").on(table.userId, table.createdAt),
+    byUserRead: index("notifications_by_user_read_idx").on(table.userId, table.readAt),
+  }),
+);
+
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    userId: varchar("user_id", { length: 64 })
+      .notNull()
+      .references(() => users.id),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    byUser: index("push_subscriptions_by_user_idx").on(table.userId),
   }),
 );

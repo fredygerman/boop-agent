@@ -8,6 +8,7 @@
   "scripts": {
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/migrate.ts",
+    "db:seed": "tsx src/seed.ts",
     "db:smoke": "tsx src/smoke.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
@@ -15,6 +16,7 @@
   },
   "dependencies": {
     "@boop/config": "workspace:*",
+    "better-auth": "^1.6.9",
     "drizzle-orm": "^0.44.6",
     "pg": "^8.16.3"
   },

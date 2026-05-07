@@ -8,7 +8,16 @@ import { getRuntimeModel } from "./runtime-config.js";
 import { broadcast } from "./broadcast.js";
 import { sendImessage } from "./sendblue.js";
 import { aggregateUsageFromResult, EMPTY_USAGE, type UsageTotals } from "./usage.js";
-import { recentMessages, recordUsage, saveMessage } from "./store.js";
+import {
+  createActionProposal,
+  getAgentFinanceSummary,
+  listActionProposalsPage,
+  recentMessages,
+  recordUsage,
+  saveConversationEvent,
+  saveMessage,
+} from "./store.js";
+import type { ToolEventDTO } from "@boop/types";
 
 const INTERACTION_SYSTEM = `You are Boop, a personal agent the user texts from iMessage.
 
@@ -24,7 +33,7 @@ Your only tools:
 - recall / write_memory (durable memory for this user)
 - spawn_agent (dispatches a sub-agent that CAN touch the world)
 - create_automation / list_automations / toggle_automation / delete_automation
-- list_drafts / send_draft / reject_draft
+- list_drafts / send_draft / reject_draft when available
 - get_config / set_model / set_timezone / list_integrations / search_composio_catalog / inspect_toolkit (self-inspection)
 
 You cannot answer factual questions from your own knowledge. Not allowed.
@@ -106,9 +115,14 @@ toggle_automation / delete_automation. Route by intent — the user may
 phrase it as "what's running", "kill the morning thing", "pause that
 weekly digest", etc.
 
-Drafts:
+Drafts and approvals:
 External actions (email, calendar event, Slack message, etc.) go through a
 draft flow — execution agents SAVE drafts; only send_draft actually commits.
+
+In the web app, drafts are shown as proposal cards with Approve / Decline
+buttons. If send_draft is not available, do NOT tell the user to type
+"confirm" and do NOT claim you created the thing. Say that the draft is ready
+and they should use the approval card.
 
 When the user signals they want a previously-prepared action to go through —
 ANY phrasing — call list_drafts to see what's pending, then send_draft on
@@ -164,6 +178,12 @@ Format: Plain iMessage-friendly text. Markdown sparingly. Keep replies under ~40
 interface HandleOpts {
   conversationId: string;
   content: string;
+  quickAction?: {
+    category?: string;
+    intent?: string;
+    source?: "chat" | "quick_action";
+    userId?: string;
+  };
   turnTag?: string;
   onThinking?: (chunk: string) => void;
   // "proactive" persists the inbound message with role=system instead of
@@ -176,9 +196,128 @@ function randomId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export async function handleUserMessage(opts: HandleOpts): Promise<string> {
+function parseAmount(content: string): number | null {
+  const match = content.match(/(?:\$|usd\s*)?([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i);
+  if (!match) return null;
+  const amount = Number(match[1].replace(/,/g, ""));
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function parseCurrency(content: string): string {
+  const upper = content.toUpperCase();
+  if (/\bTZS\b/.test(upper)) return "TZS";
+  if (/\bEUR\b|€/.test(upper)) return "EUR";
+  if (/\bGBP\b|£/.test(upper)) return "GBP";
+  return "USD";
+}
+
+function financeIntentType(intent?: string): "income" | "expense" | "client_payment" | null {
+  if (intent === "add_income") return "income";
+  if (intent === "add_expense") return "expense";
+  if (intent === "record_client_payment") return "client_payment";
+  return null;
+}
+
+type ChatTurnResponse = {
+  turnId?: string;
+  reply: string;
+  proposals?: Awaited<ReturnType<typeof createActionProposal>>[];
+  toolEvents?: ToolEventDTO[];
+};
+
+async function handleQuickAction(opts: HandleOpts, turnId: string): Promise<ChatTurnResponse | null> {
+  const action = opts.quickAction;
+  if (!action || action.source !== "quick_action" || action.category !== "finance") return null;
+
+  const transactionType = financeIntentType(action.intent);
+  if (transactionType) {
+    const amount = parseAmount(opts.content);
+    if (!amount) {
+      return {
+        reply: transactionType === "client_payment"
+          ? "I can record that payment. Add the amount, client, and invoice if you have it."
+          : "I can save that transaction. Add the amount and a short note, then send it again.",
+      };
+    }
+    const currency = parseCurrency(opts.content);
+    const proposal = await createActionProposal({
+      conversationId: opts.conversationId,
+      turnId,
+      userId: action.userId,
+      category: "finance",
+      actionType: transactionType === "client_payment" ? "record_client_payment" : "create_transaction",
+      resourceType: "transaction",
+      title: transactionType === "client_payment" ? "Record client payment" : transactionType === "income" ? "Record income" : "Record expense",
+      summary: `Review before recording ${currency} ${amount} as ${transactionType.replace("_", " ")}.`,
+      payload: {
+        type: transactionType,
+        amount,
+        currency,
+        description: opts.content,
+      },
+      after: {
+        type: transactionType,
+        amount,
+        currency,
+        description: opts.content,
+      },
+      riskLevel: "low",
+    });
+    return { reply: "I drafted this as a proposal so you can review it before anything changes.", proposals: [proposal] };
+  }
+
+  if (action.intent === "check_overdue_invoices") {
+    const summary = await getAgentFinanceSummary();
+    return { reply: `Finance check: ${summary.overdueCount} overdue, ${summary.dueSoonCount} due soon, ${summary.expectedCurrency} ${summary.expectedAmount} expected this week, and ${summary.pendingApprovalsCount} approvals pending.` };
+  }
+
+  if (action.intent === "schedule_payment_reminder") {
+    return { reply: "I can schedule that payment reminder. Send the client, invoice, due date, and preferred reminder timing." };
+  }
+
+  if (action.intent === "create_approval_request") {
+    return { reply: "I can prepare that approval request. Send what action needs approval, who it affects, and any deadline." };
+  }
+
+  return null;
+}
+
+function toolLabel(name: string): string {
+  return name
+    .replace(/^mcp__boop-[a-z-]+__/, "")
+    .replace(/^mcp__[a-z-]+__/, "")
+    .replaceAll("_", " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+export async function handleUserMessage(opts: HandleOpts): Promise<ChatTurnResponse> {
   const turnId = randomId("turn");
   const integrations = availableIntegrations();
+  const tag = opts.turnTag ?? turnId.slice(-6);
+  const log = (msg: string) => console.log(`[turn ${tag}] ${msg}`);
+  const toolEvents: ToolEventDTO[] = [];
+  const emitToolEvent = async (
+    event: Omit<ToolEventDTO, "id" | "createdAt" | "conversationId" | "turnId" | "status"> & {
+      status?: ToolEventDTO["status"];
+    },
+  ) => {
+    const payload: ToolEventDTO = {
+      id: randomId("tool"),
+      conversationId: opts.conversationId,
+      turnId,
+      status: event.status ?? "started",
+      createdAt: new Date().toISOString(),
+      ...event,
+    };
+    toolEvents.push(payload);
+    await saveConversationEvent({
+      conversationId: opts.conversationId,
+      turnId,
+      type: "tool_event",
+      payload: payload as unknown as Record<string, unknown>,
+    });
+    broadcast("tool_event", payload);
+  };
 
   const inboundRole = opts.kind === "proactive" ? "system" : "user";
   await saveMessage({
@@ -191,6 +330,18 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
     conversationId: opts.conversationId,
     content: opts.content,
   });
+
+  const quickReply = await handleQuickAction(opts, turnId);
+  if (quickReply) {
+    await saveMessage({
+      conversationId: opts.conversationId,
+      role: "assistant",
+      content: quickReply.reply,
+      turnId,
+    });
+    broadcast("assistant_message", { conversationId: opts.conversationId, content: quickReply.reply });
+    return { ...quickReply, turnId, toolEvents };
+  }
 
   const memoryServer = createMemoryMcp(opts.conversationId);
   const draftDecisionServer = createDraftDecisionMcp(opts.conversationId);
@@ -263,6 +414,9 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
             integrations: args.integrations,
             conversationId: opts.conversationId,
             name: args.name,
+            userId: opts.quickAction?.userId,
+            turnId,
+            onToolEvent: (event) => toolEvents.push(event),
           });
           return {
             content: [
@@ -292,11 +446,9 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
     ? `Prior turns:\n${historyBlock}\n\nCurrent message:\n${opts.content}`
     : opts.content;
 
-  const tag = opts.turnTag ?? turnId.slice(-6);
-  const log = (msg: string) => console.log(`[turn ${tag}] ${msg}`);
-
   const turnStart = Date.now();
   const requestedModel = await getRuntimeModel();
+  const allowTextDraftExecution = opts.conversationId.startsWith("sms:");
   let reply = "";
   let usage: UsageTotals = { ...EMPTY_USAGE };
   try {
@@ -317,8 +469,12 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
           "mcp__boop-memory__recall",
           "mcp__boop-spawn__spawn_agent",
           "mcp__boop-draft-decisions__list_drafts",
-          "mcp__boop-draft-decisions__send_draft",
-          "mcp__boop-draft-decisions__reject_draft",
+          ...(allowTextDraftExecution
+            ? [
+                "mcp__boop-draft-decisions__send_draft",
+                "mcp__boop-draft-decisions__reject_draft",
+              ]
+            : []),
           "mcp__boop-ack__send_ack",
           "mcp__boop-self__get_config",
           "mcp__boop-self__set_model",
@@ -362,6 +518,12 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
             log(
               `tool: ${name}(${inputPreview.length > 90 ? inputPreview.slice(0, 90) + "…" : inputPreview})`,
             );
+            await emitToolEvent({
+              scope: "dispatcher",
+              name,
+              label: toolLabel(block.name),
+              input: block.input as Record<string, unknown>,
+            });
           }
         }
       } else if (msg.type === "result") {
@@ -409,7 +571,26 @@ export async function handleUserMessage(opts: HandleOpts): Promise<string> {
     });
   }
 
+  await saveMessage({
+    conversationId: opts.conversationId,
+    role: "assistant",
+    content: reply,
+    turnId,
+  });
   broadcast("assistant_message", { conversationId: opts.conversationId, content: reply });
 
-  return reply;
+  const proposalPage = await listActionProposalsPage({
+    conversationId: opts.conversationId,
+    userId: opts.quickAction?.userId,
+    status: "pending",
+    page: 1,
+    pageSize: 5,
+    order: "desc",
+  });
+  const freshProposals = proposalPage.data.filter((proposal) => {
+    const createdAt = new Date(proposal.createdAt).getTime();
+    return Number.isFinite(createdAt) && createdAt >= turnStart;
+  });
+
+  return { turnId, reply, toolEvents, ...(freshProposals.length ? { proposals: freshProposals } : {}) };
 }

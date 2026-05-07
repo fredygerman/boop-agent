@@ -9,6 +9,7 @@ import { handleUserMessage } from "./interaction-agent.js";
 import { loadIntegrations } from "./integrations/registry.js";
 import { cancelAgent, retryAgent } from "./execution-agent.js";
 import { createComposioRouter } from "./composio-routes.js";
+import { approveDraftProposal, rejectDraftProposal } from "./draft-tools.js";
 import { preloadLocalModel } from "./embeddings.js";
 import { runReadinessChecks, validateRuntimeEnvOrThrow } from "./readiness.js";
 import { ValidationError, assertAllowedSortBy, parseListQuery, parseScopedListQuery } from "./list-query.js";
@@ -24,6 +25,7 @@ import {
   deleteAutomation,
   getMemoryGraph,
   getFinanceReport,
+  getAgentFinanceSummary,
   getSettings,
   hybridRecallMemories,
   listApprovalsPage,
@@ -44,6 +46,21 @@ import {
   listMemories,
   listOverdueInvoices,
   listPaymentRemindersPage,
+  listTransactionsPage,
+  listConversationsPage,
+  listConversationMessagesPage,
+  listConversationTimelinePage,
+  createGeneralReminder,
+  listActionProposalsPage,
+  createActionProposal,
+  getActionProposal,
+  approveActionProposal,
+  declineActionProposal,
+  updateGeneralReminder,
+  listUnifiedRemindersPage,
+  listNotificationsPage,
+  upsertPushSubscription,
+  deletePushSubscription,
   recentMessages,
   resolveApproval,
   setSetting,
@@ -64,6 +81,18 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
   app.use(cors());
   app.use("/composio/webhook", express.raw({ type: "application/json", limit: "2mb" }));
   app.use(express.json({ limit: "2mb" }));
+
+  function requireInternal(req: express.Request, res: express.Response): { userId: string; actor: string } | null {
+    const expected = process.env.INTERNAL_API_KEY ?? "";
+    const provided = String(req.header("x-internal-api-key") ?? "");
+    if (!expected || provided !== expected) {
+      res.status(401).json(err("UNAUTHORIZED", "internal api key missing or invalid"));
+      return null;
+    }
+    const userId = String(req.header("x-agent-user-id") ?? "user_owner");
+    const actor = String(req.header("x-agent-actor") ?? "agent-user");
+    return { userId, actor };
+  }
 
   app.get("/health", (_req, res) => {
     res.json(ok({ service: "boop-agent" }));
@@ -523,6 +552,351 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
       console.error(error);
       res.status(500).json(err("INTERNAL_ERROR", String(error)));
     }
+  });
+
+  app.get("/api/agent/conversations", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listConversationsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      search: q.search,
+      sortBy: q.sortBy,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.get("/api/agent/conversations/:id/messages", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listConversationMessagesPage(req.params.id, {
+      page: q.page,
+      pageSize: q.pageSize,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.get("/api/agent/conversations/:id/timeline", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listConversationTimelinePage(req.params.id, {
+      page: q.page,
+      pageSize: q.pageSize,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/agent/chat", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const { conversationId, content, category, intent, source } = req.body ?? {};
+    if (!conversationId || !content) {
+      res.status(400).json(err("VALIDATION_ERROR", "conversationId and content required"));
+      return;
+    }
+    const chat = await handleUserMessage({
+      conversationId,
+      content,
+      quickAction: {
+        category: category ? String(category) : undefined,
+        intent: intent ? String(intent) : undefined,
+        source: source === "quick_action" ? "quick_action" : "chat",
+        userId: identity.userId,
+      },
+    });
+    res.json(ok(typeof chat === "string" ? { reply: chat } : chat));
+  });
+
+  app.get("/api/agent/proposals", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listActionProposalsPage({
+      userId: identity.userId,
+      page: q.page,
+      pageSize: q.pageSize,
+      status: req.query.status ? String(req.query.status) : undefined,
+      category: req.query.category ? String(req.query.category) : undefined,
+      search: q.search,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/agent/proposals/:id/approve", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    try {
+      const proposal = await getActionProposal(req.params.id);
+      if (!proposal) {
+        res.status(404).json(err("NOT_FOUND", "proposal not found"));
+        return;
+      }
+      if (proposal.actionType === "execute_draft") {
+        const row = await approveDraftProposal({
+          proposal,
+          actor: identity.actor,
+          confirmationText: req.body?.confirmationText ? String(req.body.confirmationText) : undefined,
+          integrations: Array.isArray(proposal.payload.integrations)
+            ? proposal.payload.integrations.filter((item): item is string => typeof item === "string")
+            : [],
+        });
+        res.json(ok(row ?? proposal));
+        return;
+      }
+      const row = await approveActionProposal({
+        proposalId: req.params.id,
+        actor: identity.actor,
+        confirmationText: req.body?.confirmationText ? String(req.body.confirmationText) : undefined,
+      });
+      if (!row) {
+        res.status(404).json(err("NOT_FOUND", "proposal not found"));
+        return;
+      }
+      res.json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "proposal approval failed"));
+    }
+  });
+
+  app.post("/api/agent/proposals/:id/decline", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await declineActionProposal({
+      proposalId: req.params.id,
+      actor: identity.actor,
+      reason: req.body?.reason ? String(req.body.reason) : undefined,
+    });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "proposal not found"));
+      return;
+    }
+    await rejectDraftProposal(row);
+    res.json(ok(row));
+  });
+
+  app.get("/api/agent/finance/summary", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const summary = await getAgentFinanceSummary();
+    res.json(ok(summary));
+  });
+
+  app.get("/api/agent/transactions", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+    const page = await listTransactionsPage({
+      userId: identity.userId,
+      page: q.page,
+      pageSize: q.pageSize,
+      limit: Number.isFinite(limit) && limit && limit > 0 ? Math.min(limit, 100) : undefined,
+      type: req.query.type ? String(req.query.type) : undefined,
+      search: q.search,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/agent/transactions", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const type = String(req.body?.type ?? "");
+    const amount = Number(req.body?.amount);
+    if (!["income", "expense", "client_payment"].includes(type) || !Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json(err("VALIDATION_ERROR", "type and positive amount required"));
+      return;
+    }
+    const currency = req.body?.currency ? String(req.body.currency) : "USD";
+    const row = await createActionProposal({
+      conversationId: req.body?.conversationId ? String(req.body.conversationId) : `web:${identity.userId}`,
+      userId: identity.userId,
+      category: "finance",
+      actionType: type === "client_payment" ? "record_client_payment" : "create_transaction",
+      resourceType: "transaction",
+      title: type === "client_payment" ? "Record client payment" : type === "income" ? "Record income" : "Record expense",
+      summary: `Review before recording ${currency} ${amount} as ${type.replace("_", " ")}.`,
+      payload: {
+        type,
+        amount,
+        currency,
+        clientId: req.body?.clientId ? String(req.body.clientId) : undefined,
+        invoiceId: req.body?.invoiceId ? String(req.body.invoiceId) : undefined,
+        category: req.body?.category ? String(req.body.category) : undefined,
+        counterparty: req.body?.counterparty ? String(req.body.counterparty) : undefined,
+        description: req.body?.description ? String(req.body.description) : undefined,
+        paymentMethod: req.body?.paymentMethod ? String(req.body.paymentMethod) : undefined,
+        occurredAt: req.body?.occurredAt ? String(req.body.occurredAt) : undefined,
+      },
+      after: {
+        type,
+        amount,
+        currency,
+        description: req.body?.description ? String(req.body.description) : undefined,
+      },
+      riskLevel: "low",
+    });
+    res.status(201).json(ok(row));
+  });
+
+  app.get("/api/agent/reminders", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listUnifiedRemindersPage({
+      userId: identity.userId,
+      page: q.page,
+      pageSize: q.pageSize,
+      status: req.query.status ? String(req.query.status) : undefined,
+      search: q.search,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/agent/reminders", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await createGeneralReminder({
+      userId: identity.userId,
+      title: String(req.body?.title ?? ""),
+      detail: req.body?.detail ? String(req.body.detail) : undefined,
+      dueAt: String(req.body?.dueAt ?? new Date().toISOString()),
+      notifyEmail: req.body?.notifyEmail !== false,
+      notifyPush: req.body?.notifyPush !== false,
+    });
+    res.status(201).json(ok(row));
+  });
+
+  app.patch("/api/agent/reminders/:id", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await updateGeneralReminder(req.params.id, req.body ?? {});
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "reminder not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.post("/api/agent/reminders/:id/complete", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await updateGeneralReminder(req.params.id, { status: "done", snoozedUntil: null });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "reminder not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.post("/api/agent/reminders/:id/snooze", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const snoozeUntil = String(req.body?.snoozedUntil ?? "");
+    if (!snoozeUntil) {
+      res.status(400).json(err("VALIDATION_ERROR", "snoozedUntil required"));
+      return;
+    }
+    const row = await updateGeneralReminder(req.params.id, { status: "snoozed", snoozedUntil: snoozeUntil });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "reminder not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.get("/api/agent/approvals", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listApprovalsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      status: req.query.status ? String(req.query.status) : undefined,
+      consumed: req.query.consumed ? String(req.query.consumed) : undefined,
+      search: q.search,
+      sortBy: q.sortBy,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/agent/approvals/:id/approve", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await resolveApproval({
+      approvalId: req.params.id,
+      approved: true,
+      actor: identity.actor,
+    });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "approval not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.post("/api/agent/approvals/:id/reject", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await resolveApproval({
+      approvalId: req.params.id,
+      approved: false,
+      actor: identity.actor,
+      reason: req.body?.reason ? String(req.body.reason) : "rejected",
+    });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "approval not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.get("/api/agent/notifications", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const q = parseListQuery(req);
+    const page = await listNotificationsPage({
+      userId: identity.userId,
+      page: q.page,
+      pageSize: q.pageSize,
+      unreadOnly: req.query.unreadOnly === "true",
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/agent/push/subscribe", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const endpoint = String(req.body?.endpoint ?? "");
+    const p256dh = String(req.body?.p256dh ?? "");
+    const auth = String(req.body?.auth ?? "");
+    if (!endpoint || !p256dh || !auth) {
+      res.status(400).json(err("VALIDATION_ERROR", "endpoint, p256dh, auth required"));
+      return;
+    }
+    await upsertPushSubscription({ userId: identity.userId, endpoint, p256dh, auth });
+    res.status(201).json(ok({ saved: true }));
+  });
+
+  app.delete("/api/agent/push/subscribe", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const endpoint = String(req.body?.endpoint ?? "");
+    if (!endpoint) {
+      res.status(400).json(err("VALIDATION_ERROR", "endpoint required"));
+      return;
+    }
+    await deletePushSubscription(identity.userId, endpoint);
+    res.json(ok({ deleted: true }));
   });
 
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

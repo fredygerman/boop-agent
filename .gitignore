@@ -18,3 +18,9 @@ apps/dashboard/dist/
 .cache/
 .tsbuildinfo
 .turbo/
+
+# Next.js
+.next/
+out/
+apps/*/.next/
+apps/*/out/

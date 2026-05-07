@@ -147,12 +147,13 @@ export function createSendblueRouter(): express.Router {
 
     const stopTyping = startTypingLoop(from_number);
     try {
-      const reply = await handleUserMessage({
+      const response = await handleUserMessage({
         conversationId,
         content,
         turnTag,
         onThinking: (t) => broadcast("thinking", { conversationId, t }),
       });
+      const reply = typeof response === "string" ? response : response.reply;
       if (reply) {
         const elapsed = ((Date.now() - start) / 1000).toFixed(1);
         const replyPreview = reply.length > 100 ? reply.slice(0, 100) + "…" : reply;

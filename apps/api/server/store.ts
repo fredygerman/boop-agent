@@ -2,6 +2,7 @@ import { and, asc, desc, eq, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "@boop/db";
 import {
   agentLogs,
+  actionProposals,
   approvals,
   auditLogs,
   automationRuns,
@@ -11,6 +12,8 @@ import {
   deals,
   drafts,
   eventSnapshots,
+  generalReminders,
+  notifications,
   executionAgents,
   invoices,
   memories,
@@ -18,16 +21,108 @@ import {
   messages,
   paymentReminders,
   paymentSchedules,
+  pushSubscriptions,
   sendblueDedup,
   settings,
+  sessions,
+  transactions,
+  users,
+  verifications,
+  accounts,
   usageRecords,
+  conversationEvents,
 } from "@boop/db";
 import { embed } from "./embeddings.js";
 import { computeNextRunAt } from "./schedule.js";
 import { assertAllowedSortBy, buildPageMeta, normalizePage, type PageMeta, type PageParams } from "./list-query.js";
+import type {
+  ActionProposalDTO,
+  ActionProposalStatus,
+  ActionRiskLevel,
+  ChatMessageDTO,
+  ConversationEventDTO,
+  ConversationEventType,
+  ConversationTimelineItemDTO,
+  ToolEventDTO,
+} from "@boop/types";
 
 function id(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function parseJsonObject(value: string | null): Record<string, unknown> | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+function serializeProposal(row: typeof actionProposals.$inferSelect): ActionProposalDTO {
+  return {
+    id: row.id,
+    conversationId: row.conversationId,
+    userId: row.userId,
+    category: row.category,
+    actionType: row.actionType,
+    resourceType: row.resourceType,
+    resourceId: row.resourceId,
+    title: row.title,
+    summary: row.summary,
+    payload: parseJsonObject(row.payload) ?? {},
+    before: parseJsonObject(row.before),
+    after: parseJsonObject(row.after),
+    riskLevel: row.riskLevel as ActionRiskLevel,
+    status: row.status as ActionProposalStatus,
+    expiresAt: row.expiresAt?.toISOString() ?? null,
+    resolvedAt: row.resolvedAt?.toISOString() ?? null,
+    resolvedBy: row.resolvedBy,
+    executionResult: parseJsonObject(row.executionResult) ?? row.executionResult,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function serializeMessage(row: typeof messages.$inferSelect): ChatMessageDTO {
+  return {
+    id: row.id,
+    conversationId: row.conversationId,
+    role: row.role as ChatMessageDTO["role"],
+    content: row.content,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function serializeConversationEvent(row: typeof conversationEvents.$inferSelect): ConversationEventDTO {
+  return {
+    id: row.id,
+    conversationId: row.conversationId,
+    turnId: row.turnId,
+    type: row.type as ConversationEventType,
+    resourceType: row.resourceType,
+    resourceId: row.resourceId,
+    payload: parseJsonObject(row.payload) ?? {},
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+async function ensureConversation(conversationId: string) {
+  const existing = await db
+    .select()
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+
+  if (existing.length === 0) {
+    await db.insert(conversations).values({
+      id: conversationId,
+      messageCount: 0,
+    });
+  }
+
+  return existing[0] ?? null;
 }
 
 export type EventDTO = {
@@ -46,6 +141,8 @@ export async function saveMessage(input: {
   turnId?: string;
 }) {
   const rowId = id("msg");
+  const existing = await ensureConversation(input.conversationId);
+
   await db.insert(messages).values({
     id: rowId,
     conversationId: input.conversationId,
@@ -55,25 +152,13 @@ export async function saveMessage(input: {
     turnId: input.turnId,
   });
 
-  const existing = await db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, input.conversationId))
-    .limit(1);
-  if (existing.length === 0) {
-    await db.insert(conversations).values({
-      id: input.conversationId,
-      messageCount: 1,
-    });
-  } else {
-    await db
-      .update(conversations)
-      .set({
-        messageCount: existing[0].messageCount + 1,
-        lastActivityAt: new Date(),
-      })
-      .where(eq(conversations.id, input.conversationId));
-  }
+  await db
+    .update(conversations)
+    .set({
+      messageCount: (existing?.messageCount ?? 0) + 1,
+      lastActivityAt: new Date(),
+    })
+    .where(eq(conversations.id, input.conversationId));
 }
 
 export async function recentMessages(conversationId: string, limit = 10) {
@@ -84,6 +169,164 @@ export async function recentMessages(conversationId: string, limit = 10) {
     .orderBy(desc(messages.createdAt))
     .limit(limit);
   return rows.reverse();
+}
+
+export async function listConversationsPage(input: PageParams & { search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.search) {
+    predicates.push(
+      or(
+        ilike(conversations.id, `%${input.search}%`),
+        ilike(conversations.title, `%${input.search}%`),
+        ilike(conversations.summary, `%${input.search}%`),
+      ),
+    );
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortMap: Record<string, any> = {
+    lastActivityAt: conversations.lastActivityAt,
+    messageCount: conversations.messageCount,
+    id: conversations.id,
+  };
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "lastActivityAt");
+  const sortDirection = input.order === "asc" ? asc(sortMap[sortBy]) : desc(sortMap[sortBy]);
+  const rows = await db.select().from(conversations).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(conversations).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function listConversationMessagesPage(
+  conversationId: string,
+  input: PageParams & { order?: "asc" | "desc" },
+) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const rows = await db
+    .select()
+    .from(messages)
+    .where(eq(messages.conversationId, conversationId))
+    .orderBy(input.order === "asc" ? asc(messages.createdAt) : desc(messages.createdAt))
+    .limit(pageSize)
+    .offset(offset);
+  const countRows = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(messages)
+    .where(eq(messages.conversationId, conversationId));
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function saveConversationEvent(input: {
+  conversationId: string;
+  turnId?: string | null;
+  type: ConversationEventType;
+  payload?: Record<string, unknown>;
+  resourceType?: string | null;
+  resourceId?: string | null;
+}) {
+  await ensureConversation(input.conversationId);
+  const rowId = id("evt");
+  await db.insert(conversationEvents).values({
+    id: rowId,
+    conversationId: input.conversationId,
+    turnId: input.turnId ?? null,
+    type: input.type,
+    payload: JSON.stringify(input.payload ?? {}),
+    resourceType: input.resourceType ?? null,
+    resourceId: input.resourceId ?? null,
+  });
+  const rows = await db.select().from(conversationEvents).where(eq(conversationEvents.id, rowId)).limit(1);
+  return serializeConversationEvent(rows[0]);
+}
+
+export async function listConversationTimelinePage(
+  conversationId: string,
+  input: PageParams & { order?: "asc" | "desc" },
+) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const [messageRows, eventRows, proposalRows] = await Promise.all([
+    db.select().from(messages).where(eq(messages.conversationId, conversationId)),
+    db.select().from(conversationEvents).where(eq(conversationEvents.conversationId, conversationId)),
+    db.select().from(actionProposals).where(eq(actionProposals.conversationId, conversationId)),
+  ]);
+  const proposalById = new Map(proposalRows.map((row) => [row.id, serializeProposal(row)]));
+  const proposalEventIds = new Set(
+    eventRows
+      .filter((row) => row.type === "proposal_created" && row.resourceType === "action_proposal" && row.resourceId)
+      .map((row) => row.resourceId as string),
+  );
+
+  const messageItems: ConversationTimelineItemDTO[] = messageRows.map((row) => ({
+      id: `message:${row.id}`,
+      type: "message" as const,
+      turnId: row.turnId,
+      at: row.createdAt.toISOString(),
+      message: serializeMessage(row),
+  }));
+  const eventItems: ConversationTimelineItemDTO[] = eventRows.flatMap((row): ConversationTimelineItemDTO[] => {
+      const event = serializeConversationEvent(row);
+      if (event.type === "proposal_created" && event.resourceId) {
+        const proposal = proposalById.get(event.resourceId);
+        return proposal
+          ? [{
+              id: `proposal:${proposal.id}`,
+              type: "proposal" as const,
+              turnId: event.turnId,
+              at: event.createdAt,
+              proposal,
+            }]
+          : [];
+      }
+      if (event.type === "tool_event") {
+        return [{
+          id: `event:${event.id}`,
+          type: "tool_event" as const,
+          turnId: event.turnId,
+          at: event.createdAt,
+          event: event.payload as unknown as ToolEventDTO,
+        }];
+      }
+      return [{
+        id: `event:${event.id}`,
+        type: event.type as "receipt" | "status" | "error",
+        turnId: event.turnId,
+        at: event.createdAt,
+        event,
+      }];
+    });
+  const fallbackProposalItems: ConversationTimelineItemDTO[] = proposalRows
+    .filter((row) => !proposalEventIds.has(row.id))
+    .map((row) => {
+        const proposal = serializeProposal(row);
+        return {
+          id: `proposal:${proposal.id}`,
+          type: "proposal" as const,
+          turnId: null,
+          at: proposal.createdAt,
+          proposal,
+        };
+      });
+
+  const items: ConversationTimelineItemDTO[] = [
+    ...messageItems,
+    ...eventItems,
+    ...fallbackProposalItems,
+  ];
+
+  const orderDirection = input.order === "desc" ? -1 : 1;
+  const typeOrder: Record<string, number> = { message: 0, status: 1, tool_event: 2, proposal: 3, receipt: 4, error: 5 };
+  items.sort((a, b) => {
+    const byTime = (new Date(a.at).getTime() - new Date(b.at).getTime()) * orderDirection;
+    if (byTime !== 0) return byTime;
+    return ((typeOrder[a.type] ?? 99) - (typeOrder[b.type] ?? 99)) * orderDirection;
+  });
+
+  const total = items.length;
+  return {
+    data: items.slice(offset, offset + pageSize),
+    meta: buildPageMeta(page, pageSize, total),
+  };
 }
 
 export async function createAgent(input: {
@@ -1078,6 +1321,199 @@ export async function listPaymentRemindersPage(input: PageParams & { status?: st
   };
 }
 
+export async function createGeneralReminder(input: {
+  userId: string;
+  title: string;
+  detail?: string;
+  dueAt: string;
+  notifyEmail?: boolean;
+  notifyPush?: boolean;
+}) {
+  const rowId = id("gr");
+  await db.insert(generalReminders).values({
+    id: rowId,
+    userId: input.userId,
+    title: input.title,
+    detail: input.detail,
+    dueAt: new Date(input.dueAt),
+    notifyEmail: input.notifyEmail === false ? 0 : 1,
+    notifyPush: input.notifyPush === false ? 0 : 1,
+    status: "pending",
+  });
+  const rows = await db.select().from(generalReminders).where(eq(generalReminders.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function updateGeneralReminder(
+  reminderId: string,
+  patch: Partial<{
+    title: string;
+    detail: string | null;
+    status: string;
+    dueAt: string;
+    snoozedUntil: string | null;
+    notifyEmail: boolean;
+    notifyPush: boolean;
+  }>,
+) {
+  const update: Record<string, unknown> = { updatedAt: new Date() };
+  if (patch.title !== undefined) update.title = patch.title;
+  if (patch.detail !== undefined) update.detail = patch.detail;
+  if (patch.status !== undefined) update.status = patch.status;
+  if (patch.dueAt !== undefined) update.dueAt = new Date(patch.dueAt);
+  if (patch.snoozedUntil !== undefined) update.snoozedUntil = patch.snoozedUntil ? new Date(patch.snoozedUntil) : null;
+  if (patch.notifyEmail !== undefined) update.notifyEmail = patch.notifyEmail ? 1 : 0;
+  if (patch.notifyPush !== undefined) update.notifyPush = patch.notifyPush ? 1 : 0;
+  await db.update(generalReminders).set(update as any).where(eq(generalReminders.id, reminderId));
+  const rows = await db.select().from(generalReminders).where(eq(generalReminders.id, reminderId)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function listGeneralRemindersPage(input: PageParams & { userId: string; status?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [eq(generalReminders.userId, input.userId)];
+  if (input.status) predicates.push(eq(generalReminders.status, input.status));
+  if (input.search) predicates.push(or(ilike(generalReminders.title, `%${input.search}%`), ilike(generalReminders.detail, `%${input.search}%`)));
+  const where = and(...predicates);
+  const sortMap: Record<string, any> = {
+    createdAt: generalReminders.createdAt,
+    dueAt: generalReminders.dueAt,
+    status: generalReminders.status,
+  };
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "dueAt");
+  const sortDirection = input.order === "asc" ? asc(sortMap[sortBy]) : desc(sortMap[sortBy]);
+  const rows = await db.select().from(generalReminders).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(generalReminders).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function listUnifiedRemindersPage(input: PageParams & { userId: string; status?: string; search?: string; order?: "asc" | "desc" }) {
+  const general = await listGeneralRemindersPage({
+    userId: input.userId,
+    page: 1,
+    pageSize: 500,
+    status: input.status,
+    search: input.search,
+    order: input.order,
+    sortBy: "dueAt",
+  });
+  const payment = await listPaymentRemindersPage({
+    page: 1,
+    pageSize: 500,
+    status: input.status,
+    search: input.search,
+    sortBy: "createdAt",
+    order: input.order,
+  });
+  const merged = [
+    ...general.data.map((row) => ({
+      id: row.id,
+      sourceType: "general" as const,
+      title: row.title,
+      detail: row.detail,
+      status: row.status,
+      dueAt: (row.snoozedUntil ?? row.dueAt).toISOString(),
+      createdAt: row.createdAt.toISOString(),
+    })),
+    ...payment.data.map((row) => ({
+      id: row.id,
+      sourceType: "payment" as const,
+      title: `Invoice reminder ${row.invoiceId}`,
+      detail: `${row.reminderType} via ${row.channel}`,
+      status: row.status,
+      dueAt: row.updatedAt.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+    })),
+  ].sort((a, b) =>
+    input.order === "asc"
+      ? a.dueAt.localeCompare(b.dueAt)
+      : b.dueAt.localeCompare(a.dueAt),
+  );
+  const { page, pageSize, offset } = normalizePage(input);
+  return {
+    data: merged.slice(offset, offset + pageSize),
+    meta: buildPageMeta(page, pageSize, merged.length),
+  };
+}
+
+export async function listDueGeneralReminders(limit = 100) {
+  return db
+    .select()
+    .from(generalReminders)
+    .where(
+      and(
+        inArray(generalReminders.status, ["pending", "snoozed"]),
+        lte(sql`coalesce(${generalReminders.snoozedUntil}, ${generalReminders.dueAt})`, new Date()),
+      ),
+    )
+    .orderBy(asc(generalReminders.dueAt))
+    .limit(limit);
+}
+
+export async function createNotification(input: { userId: string; sourceType: string; sourceId: string; title: string; body: string }) {
+  const rowId = id("notif");
+  await db.insert(notifications).values({
+    id: rowId,
+    userId: input.userId,
+    sourceType: input.sourceType,
+    sourceId: input.sourceId,
+    title: input.title,
+    body: input.body,
+  });
+  const rows = await db.select().from(notifications).where(eq(notifications.id, rowId)).limit(1);
+  return rows[0];
+}
+
+export async function listNotificationsPage(input: PageParams & { userId: string; unreadOnly?: boolean }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const where = input.unreadOnly
+    ? and(eq(notifications.userId, input.userId), sql`${notifications.readAt} is null`)
+    : eq(notifications.userId, input.userId);
+  const rows = await db.select().from(notifications).where(where).orderBy(desc(notifications.createdAt)).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(notifications).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function upsertPushSubscription(input: { userId: string; endpoint: string; p256dh: string; auth: string }) {
+  const existing = await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, input.endpoint)).limit(1);
+  if (existing[0]) {
+    await db
+      .update(pushSubscriptions)
+      .set({
+        userId: input.userId,
+        p256dh: input.p256dh,
+        auth: input.auth,
+        updatedAt: new Date(),
+      })
+      .where(eq(pushSubscriptions.endpoint, input.endpoint));
+  } else {
+    await db.insert(pushSubscriptions).values({
+      id: id("push"),
+      userId: input.userId,
+      endpoint: input.endpoint,
+      p256dh: input.p256dh,
+      auth: input.auth,
+    });
+  }
+}
+
+export async function deletePushSubscription(userId: string, endpoint: string) {
+  await db
+    .delete(pushSubscriptions)
+    .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint)));
+}
+
+export async function listPushSubscriptionsByUser(userId: string) {
+  return db.select().from(pushSubscriptions).where(eq(pushSubscriptions.userId, userId));
+}
+
+export async function getUserById(userId: string) {
+  const rows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  return rows[0] ?? null;
+}
+
 export async function getFinanceReport(input: { agingAsOf?: string }) {
   const now = input.agingAsOf ? new Date(input.agingAsOf) : new Date();
   const invoiceRows = await db.select().from(invoices);
@@ -1117,6 +1553,482 @@ export async function getFinanceReport(input: { agingAsOf?: string }) {
     reminderFailed: failed,
     aging,
   };
+}
+
+export async function getAgentFinanceSummary() {
+  const now = new Date();
+  const soon = new Date(now.getTime() + 7 * 86_400_000);
+  const openStatuses = ["issued", "overdue"];
+
+  const [overdueRows, dueSoonRows, expectedRows, approvalRows] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(invoices)
+      .where(and(inArray(invoices.status, openStatuses), lte(invoices.dueDate, now))),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(invoices)
+      .where(and(inArray(invoices.status, openStatuses), sql`${invoices.dueDate} > ${now}`, lte(invoices.dueDate, soon))),
+    db
+      .select({
+        amount: sql<string>`coalesce(sum(${invoices.amountDue}), 0)::text`,
+        currency: sql<string>`coalesce(max(${invoices.currency}), 'USD')`,
+      })
+      .from(invoices)
+      .where(and(inArray(invoices.status, openStatuses), lte(invoices.dueDate, soon))),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(approvals)
+      .where(eq(approvals.status, "pending")),
+  ]);
+
+  return {
+    overdueCount: overdueRows[0]?.count ?? 0,
+    dueSoonCount: dueSoonRows[0]?.count ?? 0,
+    expectedAmount: expectedRows[0]?.amount ?? "0",
+    expectedCurrency: expectedRows[0]?.currency ?? "USD",
+    pendingApprovalsCount: approvalRows[0]?.count ?? 0,
+  };
+}
+
+export async function listTransactionsPage(input: PageParams & { userId?: string; limit?: number; type?: string; search?: string; order?: "asc" | "desc" }) {
+  const requestedPageSize = input.limit ?? input.pageSize ?? 20;
+  const { page, pageSize, offset } = normalizePage({ ...input, pageSize: requestedPageSize });
+  const predicates: any[] = [];
+  if (input.userId) predicates.push(eq(transactions.userId, input.userId));
+  if (input.type) predicates.push(eq(transactions.type, input.type));
+  if (input.search) {
+    predicates.push(
+      or(
+        ilike(transactions.description, `%${input.search}%`),
+        ilike(transactions.counterparty, `%${input.search}%`),
+        ilike(transactions.category, `%${input.search}%`),
+      ),
+    );
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortDirection = input.order === "asc" ? asc(transactions.occurredAt) : desc(transactions.occurredAt);
+  const rows = await db.select().from(transactions).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(transactions).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows, meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function createTransaction(input: {
+  userId?: string;
+  clientId?: string;
+  invoiceId?: string;
+  type: "income" | "expense" | "client_payment";
+  amount: number;
+  currency?: string;
+  category?: string;
+  counterparty?: string;
+  description?: string;
+  paymentMethod?: string;
+  source?: "manual" | "agent" | "integration";
+  status?: "posted" | "pending" | "ignored";
+  occurredAt?: string;
+}) {
+  const rowId = id("txn");
+  await db.insert(transactions).values({
+    id: rowId,
+    userId: input.userId,
+    clientId: input.clientId,
+    invoiceId: input.invoiceId,
+    type: input.type,
+    amount: String(input.amount),
+    currency: input.currency ?? "USD",
+    category: input.category,
+    counterparty: input.counterparty,
+    description: input.description,
+    paymentMethod: input.paymentMethod,
+    source: input.source ?? "manual",
+    status: input.status ?? "posted",
+    occurredAt: input.occurredAt ? new Date(input.occurredAt) : new Date(),
+  });
+  const rows = await db.select().from(transactions).where(eq(transactions.id, rowId)).limit(1);
+  await addAuditLog({
+    actor: input.userId ?? "agent-user",
+    action: "transaction_created",
+    entityType: "transaction",
+    entityId: rowId,
+    metadata: JSON.stringify({ type: input.type, source: input.source ?? "manual" }),
+  });
+  return rows[0];
+}
+
+export async function createActionProposal(input: {
+  conversationId: string;
+  turnId?: string;
+  userId?: string;
+  category: string;
+  actionType: string;
+  resourceType?: string;
+  resourceId?: string | null;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  riskLevel?: "low" | "medium" | "high" | "critical";
+  expiresAt?: string;
+}) {
+  const rowId = id("proposal");
+  await db.insert(actionProposals).values({
+    id: rowId,
+    conversationId: input.conversationId,
+    userId: input.userId,
+    category: input.category,
+    actionType: input.actionType,
+    resourceType: input.resourceType,
+    resourceId: input.resourceId ?? null,
+    title: input.title,
+    summary: input.summary,
+    payload: JSON.stringify(input.payload),
+    before: input.before ? JSON.stringify(input.before) : null,
+    after: input.after ? JSON.stringify(input.after) : null,
+    riskLevel: input.riskLevel ?? "low",
+    expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+  });
+  const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, rowId)).limit(1);
+  const proposal = serializeProposal(rows[0]);
+  if (input.turnId) {
+    await saveConversationEvent({
+      conversationId: input.conversationId,
+      turnId: input.turnId,
+      type: "proposal_created",
+      resourceType: "action_proposal",
+      resourceId: rowId,
+      payload: { proposalId: rowId, title: input.title, actionType: input.actionType },
+    });
+  }
+  return proposal;
+}
+
+export async function getActionProposal(proposalId: string) {
+  const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, proposalId)).limit(1);
+  return rows[0] ? serializeProposal(rows[0]) : null;
+}
+
+export async function markActionProposalExecuted(input: {
+  proposalId: string;
+  actor: string;
+  resourceType?: string | null;
+  resourceId?: string | null;
+  result?: Record<string, unknown> | string | null;
+}) {
+  const beforeRows = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
+  const proposal = beforeRows[0];
+  await db
+    .update(actionProposals)
+    .set({
+      status: "executed",
+      resourceType: input.resourceType ?? undefined,
+      resourceId: input.resourceId ?? undefined,
+      resolvedAt: new Date(),
+      resolvedBy: input.actor,
+      executionResult: input.result === undefined ? null : JSON.stringify(input.result),
+      updatedAt: new Date(),
+    })
+    .where(eq(actionProposals.id, input.proposalId));
+  await addAuditLog({
+    actor: input.actor,
+    action: "action_proposal_executed",
+    entityType: "action_proposal",
+    entityId: input.proposalId,
+    metadata: { resourceType: input.resourceType, resourceId: input.resourceId },
+  });
+  if (proposal) {
+    await saveConversationEvent({
+      conversationId: proposal.conversationId,
+      turnId: null,
+      type: "receipt",
+      resourceType: "action_proposal",
+      resourceId: input.proposalId,
+      payload: {
+        status: "executed",
+        title: proposal.title,
+        summary: "Approved · Action completed",
+        result: input.result ?? null,
+      },
+    });
+  }
+  return getActionProposal(input.proposalId);
+}
+
+export async function markActionProposalFailed(input: { proposalId: string; actor: string; error: string }) {
+  const beforeRows = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
+  const proposal = beforeRows[0];
+  await db
+    .update(actionProposals)
+    .set({
+      status: "failed",
+      resolvedAt: new Date(),
+      resolvedBy: input.actor,
+      executionResult: JSON.stringify({ error: input.error }),
+      updatedAt: new Date(),
+    })
+    .where(eq(actionProposals.id, input.proposalId));
+  if (proposal) {
+    await saveConversationEvent({
+      conversationId: proposal.conversationId,
+      turnId: null,
+      type: "error",
+      resourceType: "action_proposal",
+      resourceId: input.proposalId,
+      payload: {
+        status: "failed",
+        title: proposal.title,
+        summary: "Failed · Could not complete action",
+        error: input.error,
+      },
+    });
+  }
+  return getActionProposal(input.proposalId);
+}
+
+export async function listActionProposalsPage(input: PageParams & { userId?: string; conversationId?: string; status?: string; category?: string; search?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.userId) predicates.push(eq(actionProposals.userId, input.userId));
+  if (input.conversationId) predicates.push(eq(actionProposals.conversationId, input.conversationId));
+  if (input.status) predicates.push(eq(actionProposals.status, input.status));
+  if (input.category) predicates.push(eq(actionProposals.category, input.category));
+  if (input.search) {
+    predicates.push(
+      or(
+        ilike(actionProposals.title, `%${input.search}%`),
+        ilike(actionProposals.summary, `%${input.search}%`),
+        ilike(actionProposals.actionType, `%${input.search}%`),
+      ),
+    );
+  }
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortDirection = input.order === "asc" ? asc(actionProposals.createdAt) : desc(actionProposals.createdAt);
+  const rows = await db.select().from(actionProposals).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(actionProposals).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows.map(serializeProposal), meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function declineActionProposal(input: { proposalId: string; actor: string; reason?: string }) {
+  const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
+  const proposal = rows[0];
+  if (!proposal) return null;
+  if (proposal.status !== "pending") return serializeProposal(proposal);
+  const result = input.reason ? { reason: input.reason } : null;
+  await db
+    .update(actionProposals)
+    .set({
+      status: "declined",
+      resolvedAt: new Date(),
+      resolvedBy: input.actor,
+      executionResult: result ? JSON.stringify(result) : null,
+      updatedAt: new Date(),
+    })
+    .where(eq(actionProposals.id, input.proposalId));
+  await addAuditLog({
+    actor: input.actor,
+    action: "action_proposal_declined",
+    entityType: "action_proposal",
+    entityId: input.proposalId,
+    metadata: result,
+  });
+  await saveConversationEvent({
+    conversationId: proposal.conversationId,
+    turnId: null,
+    type: "receipt",
+    resourceType: "action_proposal",
+    resourceId: input.proposalId,
+    payload: {
+      status: "declined",
+      title: proposal.title,
+      summary: "Declined · No changes made",
+      reason: input.reason,
+    },
+  });
+  const updated = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
+  return serializeProposal(updated[0]);
+}
+
+function stringFromPayload(payload: Record<string, unknown>, key: string): string | undefined {
+  const value = payload[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function numberFromPayload(payload: Record<string, unknown>, key: string): number | undefined {
+  const value = payload[key];
+  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+async function executeActionProposal(proposal: typeof actionProposals.$inferSelect, actor: string) {
+  const payload = parseJsonObject(proposal.payload) ?? {};
+  if (["high", "critical"].includes(proposal.riskLevel)) {
+    throw new Error("high-risk proposal requires an explicit safe handler before execution");
+  }
+
+  if (proposal.actionType === "create_transaction" || proposal.actionType === "record_client_payment") {
+    const amount = numberFromPayload(payload, "amount");
+    const type = stringFromPayload(payload, "type");
+    if (!amount || !type || !["income", "expense", "client_payment"].includes(type)) {
+      throw new Error("transaction proposal requires type and positive amount");
+    }
+    const row = await createTransaction({
+      userId: proposal.userId ?? undefined,
+      clientId: stringFromPayload(payload, "clientId"),
+      invoiceId: stringFromPayload(payload, "invoiceId"),
+      type: type as "income" | "expense" | "client_payment",
+      amount,
+      currency: stringFromPayload(payload, "currency") ?? "USD",
+      category: stringFromPayload(payload, "category"),
+      counterparty: stringFromPayload(payload, "counterparty"),
+      description: stringFromPayload(payload, "description") ?? proposal.summary,
+      paymentMethod: stringFromPayload(payload, "paymentMethod"),
+      source: "agent",
+      status: "posted",
+      occurredAt: stringFromPayload(payload, "occurredAt"),
+    });
+    return { executed: true, resourceType: "transaction", resourceId: row.id, result: row };
+  }
+
+  if (proposal.actionType === "create_general_reminder") {
+    const title = stringFromPayload(payload, "title");
+    const dueAt = stringFromPayload(payload, "dueAt");
+    if (!title || !dueAt) throw new Error("reminder proposal requires title and dueAt");
+    const row = await createGeneralReminder({
+      userId: proposal.userId ?? "user_owner",
+      title,
+      detail: stringFromPayload(payload, "detail"),
+      dueAt,
+      notifyEmail: payload.notifyEmail !== false,
+      notifyPush: payload.notifyPush !== false,
+    });
+    return { executed: true, resourceType: "general_reminder", resourceId: row.id, result: row };
+  }
+
+  if (proposal.actionType === "update_general_reminder" || proposal.actionType === "complete_general_reminder" || proposal.actionType === "snooze_general_reminder" || proposal.actionType === "cancel_general_reminder") {
+    const reminderId = proposal.resourceId ?? stringFromPayload(payload, "id");
+    if (!reminderId) throw new Error("reminder update proposal requires resourceId");
+    const row = await updateGeneralReminder(reminderId, payload as any);
+    if (!row) throw new Error("reminder not found");
+    return { executed: true, resourceType: "general_reminder", resourceId: row.id, result: row };
+  }
+
+  if (proposal.actionType === "create_client") {
+    const name = stringFromPayload(payload, "name");
+    if (!name) throw new Error("client proposal requires name");
+    const row = await createClient({
+      name,
+      email: stringFromPayload(payload, "email"),
+      phone: stringFromPayload(payload, "phone"),
+      status: stringFromPayload(payload, "status") ?? "active",
+      notes: stringFromPayload(payload, "notes"),
+    });
+    return { executed: true, resourceType: "client", resourceId: row.id, result: row };
+  }
+
+  if (proposal.actionType === "create_deal") {
+    const clientId = stringFromPayload(payload, "clientId");
+    const title = stringFromPayload(payload, "title");
+    if (!clientId || !title) throw new Error("deal proposal requires clientId and title");
+    const row = await createDeal({
+      clientId,
+      title,
+      stage: stringFromPayload(payload, "stage") ?? "lead",
+      owner: stringFromPayload(payload, "owner"),
+      amount: numberFromPayload(payload, "amount") ?? 0,
+      currency: stringFromPayload(payload, "currency") ?? "USD",
+      notes: stringFromPayload(payload, "notes"),
+    });
+    return { executed: true, resourceType: "deal", resourceId: row.id, result: row };
+  }
+
+  return {
+    executed: false,
+    resourceType: proposal.resourceType,
+    resourceId: proposal.resourceId,
+    result: { message: `No executor is enabled for ${proposal.actionType}.` },
+  };
+}
+
+export async function approveActionProposal(input: { proposalId: string; actor: string; confirmationText?: string }) {
+  const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
+  const proposal = rows[0];
+  if (!proposal) return null;
+  if (proposal.status !== "pending") return serializeProposal(proposal);
+  if (proposal.expiresAt && proposal.expiresAt.getTime() < Date.now()) {
+    await db.update(actionProposals).set({ status: "expired", resolvedAt: new Date(), resolvedBy: input.actor, updatedAt: new Date() }).where(eq(actionProposals.id, proposal.id));
+    const expired = await db.select().from(actionProposals).where(eq(actionProposals.id, proposal.id)).limit(1);
+    return serializeProposal(expired[0]);
+  }
+  if (["high", "critical"].includes(proposal.riskLevel) && input.confirmationText !== "APPROVE") {
+    throw new Error("high-risk proposal requires confirmation text APPROVE");
+  }
+
+  try {
+    const execution = await executeActionProposal(proposal, input.actor);
+    const status = execution.executed ? "executed" : "approved";
+    await db
+      .update(actionProposals)
+      .set({
+        status,
+        resourceType: execution.resourceType ?? proposal.resourceType,
+        resourceId: execution.resourceId ?? proposal.resourceId,
+        resolvedAt: new Date(),
+        resolvedBy: input.actor,
+        executionResult: JSON.stringify(execution.result),
+        updatedAt: new Date(),
+      })
+      .where(eq(actionProposals.id, proposal.id));
+    await addAuditLog({
+      actor: input.actor,
+      action: status === "executed" ? "action_proposal_executed" : "action_proposal_approved",
+      entityType: "action_proposal",
+      entityId: proposal.id,
+      metadata: { actionType: proposal.actionType, resourceType: execution.resourceType, resourceId: execution.resourceId },
+    });
+    await saveConversationEvent({
+      conversationId: proposal.conversationId,
+      turnId: null,
+      type: "receipt",
+      resourceType: "action_proposal",
+      resourceId: proposal.id,
+      payload: {
+        status,
+        title: proposal.title,
+        summary: status === "executed" ? "Approved · Action completed" : "Approved · Waiting for execution",
+        result: execution.result,
+      },
+    });
+  } catch (err) {
+    await db
+      .update(actionProposals)
+      .set({
+        status: "failed",
+        resolvedAt: new Date(),
+        resolvedBy: input.actor,
+        executionResult: JSON.stringify({ error: err instanceof Error ? err.message : "execution failed" }),
+        updatedAt: new Date(),
+      })
+      .where(eq(actionProposals.id, proposal.id));
+    await saveConversationEvent({
+      conversationId: proposal.conversationId,
+      turnId: null,
+      type: "error",
+      resourceType: "action_proposal",
+      resourceId: proposal.id,
+      payload: {
+        status: "failed",
+        title: proposal.title,
+        summary: "Failed · Could not complete action",
+        error: err instanceof Error ? err.message : "execution failed",
+      },
+    });
+  }
+
+  const updated = await db.select().from(actionProposals).where(eq(actionProposals.id, proposal.id)).limit(1);
+  return serializeProposal(updated[0]);
 }
 
 export async function listOverdueInvoices(limit = 200, agingAsOf?: string) {

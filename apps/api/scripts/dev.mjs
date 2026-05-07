@@ -26,9 +26,11 @@ const envVars = readEnv();
 const port = envVars.PORT || "3456";
 const ngrokDomain = envVars.NGROK_DOMAIN || "";
 const publicUrl = envVars.PUBLIC_URL || "";
+const ngrokEnabledRaw = String(envVars.NGROK_ENABLED ?? "").toLowerCase();
+const ngrokEnabledByFlag = ngrokEnabledRaw === "true" || ngrokEnabledRaw === "1" || ngrokEnabledRaw === "yes";
 const hasStaticUrl =
   publicUrl && !publicUrl.includes("localhost") && !publicUrl.includes("127.0.0.1");
-const useNgrok = !hasStaticUrl || Boolean(ngrokDomain);
+const useNgrok = ngrokEnabledByFlag || Boolean(ngrokDomain);
 
 // --- binary detection ---------------------------------------------------
 function hasBinary(name) {

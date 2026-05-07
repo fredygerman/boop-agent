@@ -157,3 +157,173 @@ export interface ApprovalDTO {
   resolvedAt?: string | null;
   createdAt: string;
 }
+
+export interface ConversationDTO {
+  id: string;
+  title?: string | null;
+  summary?: string | null;
+  messageCount: number;
+  lastActivityAt: string;
+}
+
+export interface ChatMessageDTO {
+  id: string;
+  conversationId: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt: string;
+}
+
+export interface ReminderItemDTO {
+  id: string;
+  sourceType: "general" | "payment";
+  title: string;
+  detail?: string | null;
+  status: "pending" | "due" | "done" | "snoozed" | "cancelled" | "sent" | "awaiting_approval" | "failed";
+  dueAt: string;
+  createdAt: string;
+}
+
+export interface NotificationDTO {
+  id: string;
+  title: string;
+  body: string;
+  sourceType: string;
+  sourceId: string;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface PushSubscriptionDTO {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+export type AgentCategory = "finance" | "clients" | "tasks" | "servers" | "reminders" | "approvals";
+
+export type AgentIntent =
+  | "add_income"
+  | "add_expense"
+  | "record_client_payment"
+  | "check_overdue_invoices"
+  | "schedule_payment_reminder"
+  | "create_approval_request"
+  | "add_client_note"
+  | "create_deal"
+  | "follow_up_client"
+  | "create_task"
+  | "plan_day"
+  | "check_server_health"
+  | "investigate_error"
+  | "create_reminder"
+  | "review_approvals";
+
+export interface QuickActionContext {
+  category?: AgentCategory;
+  intent?: AgentIntent | string;
+  source?: "chat" | "quick_action";
+}
+
+export interface FinanceSummaryDTO {
+  overdueCount: number;
+  dueSoonCount: number;
+  expectedAmount: string;
+  expectedCurrency: string;
+  pendingApprovalsCount: number;
+}
+
+export interface TransactionDTO {
+  id: string;
+  userId?: string | null;
+  clientId?: string | null;
+  invoiceId?: string | null;
+  type: "income" | "expense" | "client_payment";
+  amount: string;
+  currency: string;
+  category?: string | null;
+  counterparty?: string | null;
+  description?: string | null;
+  paymentMethod?: string | null;
+  source: "manual" | "agent" | "integration";
+  status: "posted" | "pending" | "ignored";
+  occurredAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ActionProposalStatus = "pending" | "approved" | "declined" | "executed" | "failed" | "expired" | "stale";
+
+export type ActionRiskLevel = "low" | "medium" | "high" | "critical";
+
+export interface ActionProposalDTO {
+  id: string;
+  conversationId: string;
+  userId?: string | null;
+  category: AgentCategory | string;
+  actionType: string;
+  resourceType?: string | null;
+  resourceId?: string | null;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  riskLevel: ActionRiskLevel;
+  status: ActionProposalStatus;
+  expiresAt?: string | null;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+  executionResult?: Record<string, unknown> | string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ActionProposalDecisionDTO {
+  proposal: ActionProposalDTO;
+  executed: boolean;
+  result?: Record<string, unknown> | string | null;
+}
+
+export interface ToolEventDTO {
+  id: string;
+  conversationId?: string | null;
+  turnId?: string | null;
+  scope: "dispatcher" | "agent";
+  agentId?: string | null;
+  agentName?: string | null;
+  name: string;
+  label: string;
+  input?: Record<string, unknown> | string | null;
+  accounts?: string[];
+  status: "started" | "completed" | "failed";
+  createdAt: string;
+}
+
+export type ConversationEventType = "tool_event" | "proposal_created" | "receipt" | "status" | "error";
+
+export interface ConversationEventDTO {
+  id: string;
+  conversationId: string;
+  turnId?: string | null;
+  type: ConversationEventType;
+  resourceType?: string | null;
+  resourceId?: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export type ConversationTimelineItemDTO =
+  | { id: string; type: "message"; turnId?: string | null; at: string; message: ChatMessageDTO }
+  | { id: string; type: "tool_event"; turnId?: string | null; at: string; event: ToolEventDTO }
+  | { id: string; type: "proposal"; turnId?: string | null; at: string; proposal: ActionProposalDTO }
+  | { id: string; type: "receipt"; turnId?: string | null; at: string; event: ConversationEventDTO }
+  | { id: string; type: "status"; turnId?: string | null; at: string; event: ConversationEventDTO }
+  | { id: string; type: "error"; turnId?: string | null; at: string; event: ConversationEventDTO };
+
+export interface ChatResponseDTO {
+  turnId?: string;
+  reply: string;
+  proposals?: ActionProposalDTO[];
+  toolEvents?: ToolEventDTO[];
+}

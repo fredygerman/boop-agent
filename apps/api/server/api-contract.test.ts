@@ -26,7 +26,7 @@ vi.mock("./embeddings.js", () => ({
 }));
 
 vi.mock("./interaction-agent.js", () => ({
-  handleUserMessage: vi.fn(async () => "ok"),
+  handleUserMessage: vi.fn(async () => ({ reply: "ok", proposals: [] })),
 }));
 
 vi.mock("./execution-agent.js", () => ({
@@ -46,6 +46,7 @@ vi.mock("./store.js", () => {
     deleteAutomation: vi.fn(async () => {}),
     getMemoryGraph: vi.fn(async () => ({ nodes: [], links: [] })),
     getFinanceReport: vi.fn(async () => ({ overdueCount: 0, dueSoonCount: 0, reminderDeliveryRate: 0, reminderSent: 0, reminderFailed: 0, aging: { current: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_90_plus: 0 } })),
+    getAgentFinanceSummary: vi.fn(async () => ({ overdueCount: 0, dueSoonCount: 0, expectedAmount: "0", expectedCurrency: "USD", pendingApprovalsCount: 0 })),
     getSettings: vi.fn(async () => ({})),
     hybridRecallMemories: vi.fn(async () => []),
     listApprovalsPage: vi.fn(async () => page),
@@ -66,6 +67,21 @@ vi.mock("./store.js", () => {
     listMemories: vi.fn(async () => []),
     listOverdueInvoices: vi.fn(async () => []),
     listPaymentRemindersPage: vi.fn(async () => page),
+    listConversationsPage: vi.fn(async () => page),
+    listConversationMessagesPage: vi.fn(async () => page),
+    createGeneralReminder: vi.fn(async () => ({ id: "rem_1" })),
+    updateGeneralReminder: vi.fn(async () => ({ id: "rem_1" })),
+    listUnifiedRemindersPage: vi.fn(async () => page),
+    listNotificationsPage: vi.fn(async () => page),
+    upsertPushSubscription: vi.fn(async () => {}),
+    deletePushSubscription: vi.fn(async () => {}),
+    listTransactionsPage: vi.fn(async () => page),
+    createTransaction: vi.fn(async () => ({ id: "txn_1", type: "income", amount: "10", currency: "USD" })),
+    createActionProposal: vi.fn(async () => ({ id: "proposal_1", status: "pending" })),
+    getActionProposal: vi.fn(async () => ({ id: "proposal_1", status: "pending", actionType: "create_transaction", riskLevel: "low" })),
+    listActionProposalsPage: vi.fn(async () => page),
+    approveActionProposal: vi.fn(async () => ({ id: "proposal_1", status: "executed" })),
+    declineActionProposal: vi.fn(async () => ({ id: "proposal_1", status: "declined" })),
     recentMessages: vi.fn(async () => []),
     resolveApproval: vi.fn(async () => ({ id: "approval_1", status: "approved" })),
     setSetting: vi.fn(async () => {}),
@@ -84,6 +100,7 @@ describe("API contract envelopes", () => {
   let baseUrl = "";
 
   beforeAll(async () => {
+    process.env.INTERNAL_API_KEY = "test-internal";
     const app = await createApp({ skipBootChecks: true });
     server = createServer(app);
     await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -154,5 +171,75 @@ describe("API contract envelopes", () => {
     expect(body.data.clients.meta.total).toBe(1);
     expect(body.data.deals.meta.total).toBe(1);
     expect(body.data.invoices.meta.total).toBe(1);
+  });
+
+  it("returns chat proposal cards in the standardized chat response", async () => {
+    const proposal = {
+      id: "proposal_1",
+      conversationId: "web:user_1",
+      userId: "user_1",
+      category: "finance",
+      actionType: "create_transaction",
+      resourceType: "transaction",
+      resourceId: null,
+      title: "Record income",
+      summary: "Record USD 100 income.",
+      payload: { type: "income", amount: 100, currency: "USD" },
+      before: null,
+      after: { amount: "100" },
+      riskLevel: "low",
+      status: "pending",
+      createdAt: new Date().toISOString(),
+      expiresAt: null,
+      resolvedAt: null,
+      resolvedBy: null,
+      executionResult: null,
+    };
+    const interaction = await import("./interaction-agent.js");
+    vi.mocked(interaction.handleUserMessage).mockResolvedValueOnce({ reply: "Review this first.", proposals: [proposal] } as any);
+    const res = await fetch(`${baseUrl}/api/agent/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-api-key": "test-internal",
+        "x-agent-user-id": "user_1",
+      },
+      body: JSON.stringify({
+        conversationId: "web:user_1",
+        content: "Add income: $100",
+        category: "finance",
+        intent: "add_income",
+        source: "quick_action",
+      }),
+    });
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(body.data.reply).toBe("Review this first.");
+    expect(body.data.proposals[0].id).toBe("proposal_1");
+  });
+
+  it("returns proposal list and decision envelopes", async () => {
+    vi.mocked(store.listActionProposalsPage).mockResolvedValueOnce({
+      data: [{ id: "proposal_1", status: "pending", title: "Record income" }] as any,
+      meta: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
+    });
+    const listRes = await fetch(`${baseUrl}/api/agent/proposals?status=pending`, {
+      headers: { "x-internal-api-key": "test-internal", "x-agent-user-id": "user_1" },
+    });
+    const listBody = await listRes.json();
+    expect(listRes.status).toBe(200);
+    expect(listBody.ok).toBe(true);
+    expect(listBody.data.meta.total).toBe(1);
+
+    const approveRes = await fetch(`${baseUrl}/api/agent/proposals/proposal_1/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-internal-api-key": "test-internal", "x-agent-user-id": "user_1" },
+      body: JSON.stringify({ confirmationText: "APPROVE" }),
+    });
+    const approveBody = await approveRes.json();
+    expect(approveRes.status).toBe(200);
+    expect(approveBody.ok).toBe(true);
+    expect(approveBody.data.status).toBe("executed");
   });
 });

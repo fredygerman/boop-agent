@@ -219,6 +219,7 @@ You can override with ANTHROPIC_API_KEY in .env.local if you'd rather use an API
 Next:
 
   pnpm db:migrate
+  pnpm db:seed
   pnpm db:smoke
   pnpm dev
 

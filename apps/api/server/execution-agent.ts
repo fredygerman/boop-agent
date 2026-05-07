@@ -4,7 +4,8 @@ import { buildMcpServersForIntegrations, listIntegrations } from "./integrations
 import { createDraftStagingMcp } from "./draft-tools.js";
 import { aggregateUsageFromResult, EMPTY_USAGE, type UsageTotals } from "./usage.js";
 import { getRuntimeModel } from "./runtime-config.js";
-import { addAgentLog, createAgent, getAgent, recordUsage, updateAgent } from "./store.js";
+import { addAgentLog, createAgent, getAgent, recordUsage, saveConversationEvent, updateAgent } from "./store.js";
+import type { ToolEventDTO } from "@boop/types";
 
 const running = new Map<string, AbortController>();
 
@@ -39,6 +40,13 @@ function extractAccounts(input: unknown): string[] {
     }
   }
   return [...accounts];
+}
+
+function shortToolLabel(name: string): string {
+  return name
+    .replace(/^mcp__[a-z-]+__/, "")
+    .replaceAll("_", " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 const EXECUTION_SYSTEM = `You are a focused background worker for the user.
@@ -79,7 +87,10 @@ export interface SpawnOptions {
   task: string;
   integrations: string[];
   conversationId?: string;
+  turnId?: string;
   name?: string;
+  userId?: string;
+  onToolEvent?: (event: ToolEventDTO) => void;
 }
 
 export interface SpawnResult {
@@ -96,6 +107,31 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
 
   const shortId = agentId.slice(-6);
   const logAgent = (msg: string) => console.log(`[agent ${shortId}] ${msg}`);
+  const emitToolEvent = async (
+    event: Omit<ToolEventDTO, "id" | "createdAt" | "conversationId" | "scope" | "status"> & {
+      status?: ToolEventDTO["status"];
+    },
+  ) => {
+    const payload: ToolEventDTO = {
+      id: randomId("tool"),
+      conversationId: opts.conversationId ?? null,
+      turnId: opts.turnId ?? null,
+      scope: "agent",
+      status: event.status ?? "started",
+      createdAt: new Date().toISOString(),
+      ...event,
+    };
+    opts.onToolEvent?.(payload);
+    if (opts.conversationId) {
+      await saveConversationEvent({
+        conversationId: opts.conversationId,
+        turnId: opts.turnId,
+        type: "tool_event",
+        payload: payload as unknown as Record<string, unknown>,
+      });
+    }
+    broadcast("tool_event", payload);
+  };
   const taskPreview =
     opts.task.length > 120 ? opts.task.slice(0, 120) + "…" : opts.task;
   logAgent(
@@ -111,6 +147,13 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
     mcpServers: opts.integrations,
   });
   broadcast("agent_spawned", { agentId, name, task: opts.task });
+  await emitToolEvent({
+    agentId,
+    agentName: name,
+    name: "spawn_agent",
+    label: `Spawned ${name}`,
+    input: { task: opts.task, integrations: opts.integrations },
+  });
 
   await updateAgent(agentId, { status: "running" });
 
@@ -119,7 +162,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
     opts.conversationId,
   );
   const draftServer = opts.conversationId
-    ? createDraftStagingMcp(opts.conversationId)
+    ? createDraftStagingMcp(opts.conversationId, opts.userId, opts.integrations, opts.turnId)
     : undefined;
   const mcpServers = {
     ...integrationServers,
@@ -167,6 +210,14 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
             const accounts = extractAccounts(block.input);
             const acctSuffix = accounts.length ? ` [${accounts.join(", ")}]` : "";
             logAgent(`tool: ${toolShort}${acctSuffix}`);
+            await emitToolEvent({
+              agentId,
+              agentName: name,
+              name: block.name,
+              label: shortToolLabel(block.name),
+              input: block.input as Record<string, unknown>,
+              accounts,
+            });
             await addAgentLog({
               agentId,
               logType: "tool_use",
@@ -174,7 +225,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
               ...(accounts.length ? { accounts } : {}),
               content: JSON.stringify(block.input).slice(0, 2000),
             });
-            broadcast("agent_tool", { agentId, toolName: block.name, accounts });
+            broadcast("agent_tool", { agentId, conversationId: opts.conversationId, toolName: block.name, accounts });
           }
         }
       } else if (msg.type === "user") {

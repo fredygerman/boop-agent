@@ -48,8 +48,28 @@ export const CURATED_TOOLKITS: CuratedToolkit[] = [
 const DISPLAY_NAME_BY_SLUG = new Map(CURATED_TOOLKITS.map((t) => [t.slug, t.displayName]));
 
 let singleton: Composio<ClaudeAgentSDKProvider> | null = null;
+let disabledReason: string | null = null;
+
+function errorStatus(err: unknown): number | undefined {
+  return typeof err === "object" && err !== null && "status" in err
+    ? Number((err as { status?: unknown }).status)
+    : undefined;
+}
+
+function errorMessage(err: unknown): string {
+  if (typeof err === "object" && err !== null && "error" in err) {
+    const nested = (err as { error?: { error?: { message?: unknown; suggested_fix?: unknown } } }).error?.error;
+    if (typeof nested?.message === "string") {
+      return typeof nested.suggested_fix === "string"
+        ? `${nested.message} ${nested.suggested_fix}`
+        : nested.message;
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
+}
 
 export function getComposio(): Composio<ClaudeAgentSDKProvider> | null {
+  if (disabledReason) return null;
   if (singleton) return singleton;
   const apiKey = process.env.COMPOSIO_API_KEY;
   if (!apiKey) return null;
@@ -58,6 +78,12 @@ export function getComposio(): Composio<ClaudeAgentSDKProvider> | null {
     provider: new ClaudeAgentSDKProvider(),
   });
   return singleton;
+}
+
+function disableComposio(reason: string): void {
+  disabledReason = reason;
+  singleton = null;
+  console.warn(`[composio] disabled for this process — ${reason}`);
 }
 
 export function boopUserId(): string {
@@ -360,7 +386,12 @@ export async function listConnectedToolkits(): Promise<ConnectedToolkit[]> {
     );
     return enriched;
   } catch (err) {
-    console.error("[composio] listConnectedToolkits failed", err);
+    const status = errorStatus(err);
+    if (status === 401 || status === 403) {
+      disableComposio(errorMessage(err));
+    } else {
+      console.warn(`[composio] listConnectedToolkits failed — ${errorMessage(err)}`);
+    }
     return [];
   }
 }

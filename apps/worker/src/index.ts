@@ -9,12 +9,17 @@ import {
   createAutomationRun,
   createPaymentReminder,
   getPaymentScheduleContext,
+  getUserById,
+  listDueGeneralReminders,
+  listPushSubscriptionsByUser,
   releaseAutomationLease,
   releasePaymentScheduleLease,
+  updateGeneralReminder,
   updatePaymentReminder,
+  createNotification,
 } from "../../api/server/store.js";
 import { spawnExecutionAgent } from "../../api/server/execution-agent.js";
-import { sendFinanceReminderEmail } from "../../api/server/finance-notifications.js";
+import { sendFinanceReminderEmail, sendGeneralReminderEmail } from "../../api/server/finance-notifications.js";
 import { emitLog, newTraceId } from "../../api/server/observability.js";
 import {
   processApprovedReminder as processApprovedReminderCore,
@@ -26,6 +31,24 @@ parseRuntimeEnv(process.env);
 const workerId = `worker_${process.pid}`;
 const intervalMs = Number(process.env.AUTOMATION_POLL_MS ?? 5000);
 let stopping = false;
+let webPushReady = false;
+let webPush: any = null;
+
+async function initWebPush() {
+  if (webPushReady) return;
+  webPushReady = true;
+  const pub = process.env.WEB_PUSH_PUBLIC_KEY;
+  const priv = process.env.WEB_PUSH_PRIVATE_KEY;
+  const subj = process.env.WEB_PUSH_SUBJECT;
+  if (!pub || !priv || !subj) return;
+  try {
+    const mod = await import("web-push");
+    webPush = mod.default ?? mod;
+    webPush.setVapidDetails(subj, pub, priv);
+  } catch {
+    webPush = null;
+  }
+}
 
 const reminderDeps = {
   getPaymentScheduleContext,
@@ -139,6 +162,68 @@ async function tick() {
       await updatePaymentReminder(approval.resourceId, {
         status: "failed",
         lastError: String(err),
+      });
+    }
+  }
+
+  await initWebPush();
+  const dueGeneral = await listDueGeneralReminders(100);
+  for (const reminder of dueGeneral) {
+    try {
+      await createNotification({
+        userId: reminder.userId,
+        sourceType: "general_reminder",
+        sourceId: reminder.id,
+        title: reminder.title,
+        body: reminder.detail ?? "Reminder due",
+      });
+
+      if (reminder.notifyEmail === 1) {
+        const user = await getUserById(reminder.userId);
+        if (user?.email) {
+          await sendGeneralReminderEmail({
+            toEmail: user.email,
+            title: reminder.title,
+            detail: reminder.detail,
+            dueAtIso: reminder.dueAt.toISOString(),
+          });
+        }
+      }
+
+      if (reminder.notifyPush === 1 && webPush) {
+        const subscriptions = await listPushSubscriptionsByUser(reminder.userId);
+        for (const sub of subscriptions) {
+          try {
+            await webPush.sendNotification(
+              {
+                endpoint: sub.endpoint,
+                keys: { p256dh: sub.p256dh, auth: sub.auth },
+              },
+              JSON.stringify({
+                title: reminder.title,
+                body: reminder.detail ?? "Reminder due",
+                reminderId: reminder.id,
+              }),
+            );
+          } catch {
+            // Best-effort push delivery, keep processing.
+          }
+        }
+      }
+
+      await updateGeneralReminder(reminder.id, { status: "due", snoozedUntil: null });
+    } catch (err) {
+      await updateGeneralReminder(reminder.id, {
+        status: "pending",
+        detail: reminder.detail,
+      });
+      await emitLog({
+        traceId,
+        entityId: reminder.id,
+        component: "worker.general_reminders",
+        severity: "error",
+        message: "general reminder processing failed",
+        data: { error: String(err) },
       });
     }
   }
