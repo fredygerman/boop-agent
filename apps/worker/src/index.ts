@@ -12,6 +12,7 @@ import {
   getUserById,
   listDueGeneralReminders,
   listPushSubscriptionsByUser,
+  pruneConversationEventsOlderThan,
   releaseAutomationLease,
   releasePaymentScheduleLease,
   updateGeneralReminder,
@@ -33,6 +34,9 @@ const intervalMs = Number(process.env.AUTOMATION_POLL_MS ?? 5000);
 let stopping = false;
 let webPushReady = false;
 let webPush: any = null;
+const timelineRetentionDays = Number(process.env.TIMELINE_RETENTION_DAYS ?? 90);
+const timelinePruneIntervalMs = Number(process.env.TIMELINE_PRUNE_INTERVAL_MINUTES ?? 60) * 60_000;
+let nextTimelinePruneAt = 0;
 
 async function initWebPush() {
   if (webPushReady) return;
@@ -61,6 +65,20 @@ const reminderDeps = {
 
 async function tick() {
   const traceId = newTraceId("worker_tick");
+  if (Date.now() >= nextTimelinePruneAt) {
+    const pruned = await pruneConversationEventsOlderThan(timelineRetentionDays);
+    nextTimelinePruneAt = Date.now() + Math.max(60_000, timelinePruneIntervalMs);
+    if (pruned.deleted > 0) {
+      await emitLog({
+        traceId,
+        component: "worker.timeline_retention",
+        severity: "info",
+        message: "pruned old conversation events",
+        data: pruned,
+      });
+    }
+  }
+
   const due = await claimDueAutomations(workerId, 10);
   if (due.length > 0) {
     await emitLog({

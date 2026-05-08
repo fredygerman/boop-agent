@@ -179,6 +179,7 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
   let usage: UsageTotals = { ...EMPTY_USAGE };
   let status: "completed" | "failed" | "cancelled" = "completed";
   let errorMsg: string | undefined;
+  const activeTools = new Map<string, { name: string; label: string; accounts: string[] }>();
 
   const requestedModel = await getRuntimeModel();
   try {
@@ -226,11 +227,30 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
               content: JSON.stringify(block.input).slice(0, 2000),
             });
             broadcast("agent_tool", { agentId, conversationId: opts.conversationId, toolName: block.name, accounts });
+            const blockId = (block as { id?: string }).id;
+            if (blockId) {
+              activeTools.set(blockId, { name: block.name, label: shortToolLabel(block.name), accounts });
+            }
+          } else if (block.type === "tool_result") {
+            const ref = (block as { tool_use_id?: string; is_error?: boolean }).tool_use_id;
+            const linked = ref ? activeTools.get(ref) : null;
+            await emitToolEvent({
+              agentId,
+              agentName: name,
+              name: linked?.name ?? "tool_result",
+              label: linked?.label ?? "Tool Result",
+              accounts: linked?.accounts ?? [],
+              status: (block as { is_error?: boolean }).is_error ? "failed" : "completed",
+              input: null,
+            });
+            if (ref) activeTools.delete(ref);
           }
         }
       } else if (msg.type === "user") {
         for (const block of msg.message.content) {
           if (block.type === "tool_result") {
+            const ref = (block as { tool_use_id?: string; is_error?: boolean }).tool_use_id;
+            const linked = ref ? activeTools.get(ref) : null;
             const text = Array.isArray(block.content)
               ? block.content
                   .map((c: { type: string; text?: string }) => (c.type === "text" ? (c.text ?? "") : ""))
@@ -241,6 +261,16 @@ export async function spawnExecutionAgent(opts: SpawnOptions): Promise<SpawnResu
               logType: "tool_result",
               content: text.slice(0, 2000),
             });
+            await emitToolEvent({
+              agentId,
+              agentName: name,
+              name: linked?.name ?? "tool_result",
+              label: linked?.label ?? "Tool Result",
+              accounts: linked?.accounts ?? [],
+              status: (block as { is_error?: boolean }).is_error ? "failed" : "completed",
+              input: text.slice(0, 500),
+            });
+            if (ref) activeTools.delete(ref);
           }
         }
       } else if (msg.type === "result") {

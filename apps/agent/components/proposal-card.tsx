@@ -122,9 +122,15 @@ function FieldPreview({ fields }: { fields: PreviewField[] }) {
 
 export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposalDTO; onResolved?: (proposal: ActionProposalDTO) => void }) {
   const [busy, setBusy] = useState<"approve" | "decline" | null>(null);
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [local, setLocal] = useState(proposal);
   const [confirmationText, setConfirmationText] = useState("");
   const [showPayload, setShowPayload] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(proposal.title);
+  const [draftSummary, setDraftSummary] = useState(proposal.summary);
+  const [draftPayloadText, setDraftPayloadText] = useState(JSON.stringify(proposal.payload, null, 2));
   const highRisk = local.riskLevel === "high" || local.riskLevel === "critical";
   const pending = local.status === "pending";
   const preview = useMemo(() => previewForProposal(local), [local]);
@@ -144,6 +150,52 @@ export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposa
       onResolved?.(payload.data);
     }
     setBusy(null);
+  }
+
+  async function retryProposal() {
+    if (retryBusy) return;
+    setRetryBusy(true);
+    const res = await fetch(`/api/proposals/${local.id}/retry`, { method: "POST" });
+    const payload = await res.json().catch(() => null);
+    if (payload?.ok) {
+      setLocal(payload.data);
+      setDraftTitle(payload.data.title);
+      setDraftSummary(payload.data.summary);
+      setDraftPayloadText(JSON.stringify(payload.data.payload, null, 2));
+      setEditing(false);
+      onResolved?.(payload.data);
+    }
+    setRetryBusy(false);
+  }
+
+  async function saveDraftEdit() {
+    if (editBusy) return;
+    let parsedPayload: Record<string, unknown> | undefined;
+    try {
+      parsedPayload = draftPayloadText.trim() ? JSON.parse(draftPayloadText) : undefined;
+    } catch {
+      return;
+    }
+    setEditBusy(true);
+    const res = await fetch(`/api/proposals/${local.id}/edit`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: draftTitle,
+        summary: draftSummary,
+        payload: parsedPayload,
+      }),
+    });
+    const payload = await res.json().catch(() => null);
+    if (payload?.ok) {
+      setLocal(payload.data);
+      setDraftTitle(payload.data.title);
+      setDraftSummary(payload.data.summary);
+      setDraftPayloadText(JSON.stringify(payload.data.payload, null, 2));
+      setEditing(false);
+      onResolved?.(payload.data);
+    }
+    setEditBusy(false);
   }
 
   return (
@@ -223,6 +275,58 @@ export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposa
           >
             <X className="h-4 w-4" />
             {busy === "decline" ? "Declining" : "Decline"}
+          </button>
+        </div>
+      ) : null}
+      {!pending && ["failed", "stale", "declined", "expired", "approved"].includes(local.status) ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => void retryProposal()}
+            disabled={retryBusy}
+            className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-3 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {retryBusy ? "Retrying" : "Retry"}
+          </button>
+          {local.actionType === "execute_draft" ? (
+            <button
+              type="button"
+              onClick={() => setEditing((value) => !value)}
+              className="inline-flex h-9 items-center gap-2 rounded-full border border-[#d8cfc2] bg-white/80 px-3 text-sm font-medium text-ink"
+            >
+              {editing ? "Cancel edit" : "Edit draft"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {editing && local.actionType === "execute_draft" ? (
+        <div className="mt-3 space-y-2 rounded-2xl border border-[#e2d8ca] bg-white/70 p-3">
+          <input
+            value={draftTitle}
+            onChange={(event) => setDraftTitle(event.target.value)}
+            className="h-9 w-full rounded-xl border border-[#d8cfc2] bg-white px-3 text-sm"
+            placeholder="Draft title"
+          />
+          <textarea
+            value={draftSummary}
+            onChange={(event) => setDraftSummary(event.target.value)}
+            className="min-h-20 w-full rounded-xl border border-[#d8cfc2] bg-white px-3 py-2 text-sm"
+            placeholder="Draft summary"
+          />
+          <textarea
+            value={draftPayloadText}
+            onChange={(event) => setDraftPayloadText(event.target.value)}
+            className="min-h-28 w-full rounded-xl border border-[#d8cfc2] bg-white px-3 py-2 font-mono text-xs"
+            placeholder="Draft payload JSON"
+          />
+          <button
+            type="button"
+            onClick={() => void saveDraftEdit()}
+            disabled={editBusy}
+            className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-3 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {editBusy ? "Saving" : "Save draft"}
           </button>
         </div>
       ) : null}

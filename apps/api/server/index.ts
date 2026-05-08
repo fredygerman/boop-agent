@@ -56,6 +56,9 @@ import {
   getActionProposal,
   approveActionProposal,
   declineActionProposal,
+  retryActionProposal,
+  editDraftProposal,
+  pruneConversationEventsOlderThan,
   updateGeneralReminder,
   listUnifiedRemindersPage,
   listNotificationsPage,
@@ -679,6 +682,52 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
     }
     await rejectDraftProposal(row);
     res.json(ok(row));
+  });
+
+  app.post("/api/agent/proposals/:id/retry", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const row = await retryActionProposal({
+      proposalId: req.params.id,
+      actor: identity.actor,
+    });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "proposal not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.patch("/api/agent/proposals/:id/edit", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    try {
+      const row = await editDraftProposal({
+        proposalId: req.params.id,
+        actor: identity.actor,
+        title: req.body?.title ? String(req.body.title) : undefined,
+        summary: req.body?.summary ? String(req.body.summary) : undefined,
+        payload: req.body?.payload && typeof req.body.payload === "object"
+          ? req.body.payload as Record<string, unknown>
+          : undefined,
+      });
+      if (!row) {
+        res.status(404).json(err("NOT_FOUND", "proposal not found"));
+        return;
+      }
+      res.json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "proposal edit failed"));
+    }
+  });
+
+  app.post("/api/agent/maintenance/timeline-retention", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const days = req.body?.days ? Number(req.body.days) : Number(process.env.TIMELINE_RETENTION_DAYS ?? 90);
+    const maxRows = req.body?.maxRows ? Number(req.body.maxRows) : Number(process.env.TIMELINE_RETENTION_BATCH_SIZE ?? 5000);
+    const result = await pruneConversationEventsOlderThan(days, maxRows);
+    res.json(ok(result));
   });
 
   app.get("/api/agent/finance/summary", async (req, res) => {

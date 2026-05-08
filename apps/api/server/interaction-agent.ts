@@ -296,6 +296,7 @@ export async function handleUserMessage(opts: HandleOpts): Promise<ChatTurnRespo
   const tag = opts.turnTag ?? turnId.slice(-6);
   const log = (msg: string) => console.log(`[turn ${tag}] ${msg}`);
   const toolEvents: ToolEventDTO[] = [];
+  const activeTools = new Map<string, { name: string; label: string }>();
   const emitToolEvent = async (
     event: Omit<ToolEventDTO, "id" | "createdAt" | "conversationId" | "turnId" | "status"> & {
       status?: ToolEventDTO["status"];
@@ -524,7 +525,36 @@ export async function handleUserMessage(opts: HandleOpts): Promise<ChatTurnRespo
               label: toolLabel(block.name),
               input: block.input as Record<string, unknown>,
             });
+            const blockId = (block as { id?: string }).id;
+            if (blockId) {
+              activeTools.set(blockId, { name, label: toolLabel(block.name) });
+            }
+          } else if (block.type === "tool_result") {
+            const ref = (block as { tool_use_id?: string; is_error?: boolean }).tool_use_id;
+            const linked = ref ? activeTools.get(ref) : null;
+            await emitToolEvent({
+              scope: "dispatcher",
+              name: linked?.name ?? "tool_result",
+              label: linked?.label ?? "Tool Result",
+              status: (block as { is_error?: boolean }).is_error ? "failed" : "completed",
+              input: null,
+            });
+            if (ref) activeTools.delete(ref);
           }
+        }
+      } else if (msg.type === "user") {
+        for (const block of msg.message.content) {
+          if (block.type !== "tool_result") continue;
+          const ref = (block as { tool_use_id?: string; is_error?: boolean }).tool_use_id;
+          const linked = ref ? activeTools.get(ref) : null;
+          await emitToolEvent({
+            scope: "dispatcher",
+            name: linked?.name ?? "tool_result",
+            label: linked?.label ?? "Tool Result",
+            status: (block as { is_error?: boolean }).is_error ? "failed" : "completed",
+            input: null,
+          });
+          if (ref) activeTools.delete(ref);
         }
       } else if (msg.type === "result") {
         usage = aggregateUsageFromResult(msg, requestedModel);

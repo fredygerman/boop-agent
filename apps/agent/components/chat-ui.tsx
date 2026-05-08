@@ -290,7 +290,10 @@ export function ChatUI({
   const [openToolGroups, setOpenToolGroups] = useState<Record<string, boolean>>({});
   const [pendingToolsOpen, setPendingToolsOpen] = useState(true);
   const [pendingToolEvents, setPendingToolEvents] = useState<ToolEventDTO[]>([]);
+  const [visibleGroupCount, setVisibleGroupCount] = useState(40);
   const pendingToolEventsRef = useRef<ToolEventDTO[]>([]);
+  const wsQueueRef = useRef<ToolEventDTO[]>([]);
+  const wsFlushTimerRef = useRef<number | null>(null);
 
   const activeActions = useMemo(
     () => (selectedCategory ? actionsByCategory[selectedCategory] : []),
@@ -315,6 +318,26 @@ export function ChatUI({
     });
   }
 
+  function flushQueuedToolEvents() {
+    if (wsFlushTimerRef.current !== null) {
+      window.clearTimeout(wsFlushTimerRef.current);
+      wsFlushTimerRef.current = null;
+    }
+    if (wsQueueRef.current.length === 0) return;
+    const batch = wsQueueRef.current;
+    wsQueueRef.current = [];
+    appendToolEvents(batch);
+  }
+
+  function queueToolEvents(events: ToolEventDTO[]) {
+    if (events.length === 0) return;
+    wsQueueRef.current.push(...events);
+    if (wsFlushTimerRef.current !== null) return;
+    wsFlushTimerRef.current = window.setTimeout(() => {
+      flushQueuedToolEvents();
+    }, 120);
+  }
+
   function resetPendingToolEvents() {
     pendingToolEventsRef.current = [];
     setPendingToolEvents([]);
@@ -334,13 +357,20 @@ export function ChatUI({
         const payload = JSON.parse(event.data) as { event?: string; data?: ToolEventDTO };
         if (payload.event !== "tool_event" || !payload.data) return;
         if (payload.data.conversationId && payload.data.conversationId !== initialConversationId) return;
-        appendToolEvents([payload.data]);
+        queueToolEvents([payload.data]);
       } catch {
         // Tool visibility should never interrupt chat.
       }
     };
 
-    return () => socket?.close();
+    return () => {
+      if (wsFlushTimerRef.current !== null) {
+        window.clearTimeout(wsFlushTimerRef.current);
+        wsFlushTimerRef.current = null;
+      }
+      wsQueueRef.current = [];
+      socket?.close();
+    };
   }, [initialConversationId]);
 
   function chooseIntent(action: IntentAction) {
@@ -358,6 +388,7 @@ export function ChatUI({
     setSelectedIntent(null);
     setOpenToolGroups({});
     setPendingToolsOpen(true);
+    setVisibleGroupCount(40);
     resetPendingToolEvents();
     setBusy(true);
     const localTurnId = `local_turn_${Date.now()}`;
@@ -469,6 +500,10 @@ export function ChatUI({
     }
     return groups;
   }, [timeline]);
+  const visibleGroups = useMemo(() => {
+    if (groupedTimeline.length <= visibleGroupCount) return groupedTimeline;
+    return groupedTimeline.slice(-visibleGroupCount);
+  }, [groupedTimeline, visibleGroupCount]);
 
   return (
     <div
@@ -518,7 +553,18 @@ export function ChatUI({
               </div>
             </div>
           ) : null}
-          {groupedTimeline.map((group) => {
+          {groupedTimeline.length > visibleGroups.length ? (
+            <div className="sticky top-0 z-10 flex justify-center pb-1">
+              <button
+                type="button"
+                onClick={() => setVisibleGroupCount((value) => value + 40)}
+                className="rounded-full border border-[#d8cfc2] bg-white/80 px-3 py-1 text-xs text-ink/65"
+              >
+                Load older messages
+              </button>
+            </div>
+          ) : null}
+          {visibleGroups.map((group) => {
             const toolEvents = group.items
               .filter((item): item is Extract<ConversationTimelineItemDTO, { type: "tool_event" }> => item.type === "tool_event")
               .map((item) => item.event);

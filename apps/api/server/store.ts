@@ -329,6 +329,26 @@ export async function listConversationTimelinePage(
   };
 }
 
+export async function pruneConversationEventsOlderThan(days: number, maxRows = 5000) {
+  const safeDays = Number.isFinite(days) ? Math.max(1, Math.floor(days)) : 90;
+  const safeMaxRows = Number.isFinite(maxRows) ? Math.max(100, Math.floor(maxRows)) : 5000;
+  const pruned = await db.execute(sql`
+    with old_events as (
+      select id
+      from conversation_events
+      where created_at < now() - (${safeDays}::text || ' days')::interval
+      order by created_at asc
+      limit ${safeMaxRows}
+    )
+    delete from conversation_events e
+    using old_events
+    where e.id = old_events.id
+    returning e.id
+  `) as any;
+  const rows = (pruned.rows ?? pruned) as Array<{ id?: string }>;
+  return { deleted: rows.length, retentionDays: safeDays };
+}
+
 export async function createAgent(input: {
   agentId: string;
   conversationId?: string;
@@ -2028,6 +2048,77 @@ export async function approveActionProposal(input: { proposalId: string; actor: 
   }
 
   const updated = await db.select().from(actionProposals).where(eq(actionProposals.id, proposal.id)).limit(1);
+  return serializeProposal(updated[0]);
+}
+
+export async function retryActionProposal(input: { proposalId: string; actor: string }) {
+  const existing = await getActionProposal(input.proposalId);
+  if (!existing) return null;
+  const retriableStatuses = new Set(["failed", "stale", "declined", "approved", "expired"]);
+  if (!retriableStatuses.has(existing.status)) return existing;
+  const cloned = await createActionProposal({
+    conversationId: existing.conversationId,
+    userId: existing.userId ?? undefined,
+    category: existing.category,
+    actionType: existing.actionType,
+    resourceType: existing.resourceType ?? undefined,
+    resourceId: existing.resourceId ?? undefined,
+    title: existing.title,
+    summary: existing.summary,
+    payload: existing.payload,
+    before: existing.before ?? undefined,
+    after: existing.after ?? undefined,
+    riskLevel: existing.riskLevel,
+  });
+  await addAuditLog({
+    actor: input.actor,
+    action: "action_proposal_retried",
+    entityType: "action_proposal",
+    entityId: input.proposalId,
+    metadata: { clonedProposalId: cloned.id },
+  });
+  return cloned;
+}
+
+export async function editDraftProposal(input: {
+  proposalId: string;
+  actor: string;
+  title?: string;
+  summary?: string;
+  payload?: Record<string, unknown>;
+}) {
+  const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
+  const proposal = rows[0];
+  if (!proposal) return null;
+  if (proposal.actionType !== "execute_draft") {
+    throw new Error("only execute_draft proposals are editable");
+  }
+  const nextPayload = input.payload ? JSON.stringify(input.payload) : proposal.payload;
+  await db
+    .update(actionProposals)
+    .set({
+      title: input.title?.trim() ? input.title.trim() : proposal.title,
+      summary: input.summary?.trim() ? input.summary.trim() : proposal.summary,
+      payload: nextPayload,
+      status: "pending",
+      resolvedAt: null,
+      resolvedBy: null,
+      executionResult: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(actionProposals.id, input.proposalId));
+  await addAuditLog({
+    actor: input.actor,
+    action: "action_proposal_edited",
+    entityType: "action_proposal",
+    entityId: input.proposalId,
+    metadata: {
+      title: input.title,
+      summary: input.summary,
+      payloadEdited: Boolean(input.payload),
+    },
+  });
+  const updated = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
   return serializeProposal(updated[0]);
 }
 
