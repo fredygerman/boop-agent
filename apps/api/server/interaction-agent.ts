@@ -204,11 +204,16 @@ function parseAmount(content: string): number | null {
 }
 
 function parseCurrency(content: string): string {
+  return parseExplicitCurrency(content) ?? "USD";
+}
+
+function parseExplicitCurrency(content: string): string | null {
   const upper = content.toUpperCase();
   if (/\bTZS\b/.test(upper)) return "TZS";
   if (/\bEUR\b|€/.test(upper)) return "EUR";
   if (/\bGBP\b|£/.test(upper)) return "GBP";
-  return "USD";
+  if (/\bUSD\b|\$/.test(upper)) return "USD";
+  return null;
 }
 
 function financeIntentType(intent?: string): "income" | "expense" | "client_payment" | null {
@@ -216,6 +221,62 @@ function financeIntentType(intent?: string): "income" | "expense" | "client_paym
   if (intent === "add_expense") return "expense";
   if (intent === "record_client_payment") return "client_payment";
   return null;
+}
+
+function parseMoneyToken(raw: string): number | null {
+  const match = raw.match(/([0-9][0-9,.]*)\s*(k)?/i);
+  if (!match) return null;
+  const base = Number(match[1].replace(/,/g, ""));
+  if (!Number.isFinite(base) || base <= 0) return null;
+  return match[2] ? base * 1000 : base;
+}
+
+function parseEngagementBreakdown(content: string) {
+  const currency = parseExplicitCurrency(content);
+  if (!currency) return { currency: null, title: null, entries: [], participants: [] };
+  const lines = content
+    .split(/\n|;/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const participants = new Map<string, { name: string; role: string }>();
+  const entries: Array<{ entryType: string; label: string; amount: number; participantName?: string }> = [];
+  let expectedBalance: number | undefined;
+  let title = lines.find((line) => !/[0-9]/.test(line)) ?? content.split(/[0-9]/)[0]?.trim() ?? "Side engagement";
+  title = title.replace(/^create engagement:?\s*/i, "").trim() || "Side engagement";
+
+  for (const line of lines) {
+    const amount = parseMoneyToken(line);
+    if (!amount) continue;
+    const lower = line.toLowerCase();
+    if (/balance|remaining/.test(lower)) {
+      expectedBalance = amount;
+      continue;
+    }
+    if (/paid|customer|received|income|sale/.test(lower)) {
+      entries.push({ entryType: "income", label: line.replace(/[0-9][0-9,.]*\s*k?/i, "").trim() || "Money received", amount });
+      if (/customer/.test(lower)) participants.set("customer", { name: "Customer", role: "customer" });
+      continue;
+    }
+    if (/transport|expense|cost|fuel|fee|vendor/.test(lower)) {
+      entries.push({ entryType: "expense", label: line.replace(/[0-9][0-9,.]*\s*k?/i, "").trim() || "Expense", amount });
+      continue;
+    }
+    if (/fredy|my cut|me cut|user cut|commission/.test(lower)) {
+      entries.push({ entryType: "user_cut", label: "Fredy cut", amount, participantName: "Fredy" });
+      participants.set("fredy", { name: "Fredy", role: "partner" });
+      continue;
+    }
+    if (/cut|payable|owed|owner|partner|balance/.test(lower)) {
+      const name = line.replace(/cut|payable|owed|owner|partner|balance|[0-9][0-9,.]*\s*k?/gi, "").trim();
+      const participantName = name || undefined;
+      if (participantName) participants.set(participantName.toLowerCase(), { name: participantName, role: /owner/.test(lower) ? "owner" : "partner" });
+      entries.push({ entryType: "payable", label: line.replace(/[0-9][0-9,.]*\s*k?/i, "").trim() || "Payable", amount, participantName });
+      continue;
+    }
+    entries.push({ entryType: "adjustment", label: line.replace(/[0-9][0-9,.]*\s*k?/i, "").trim() || "Adjustment", amount });
+  }
+
+  return { currency, title, entries, participants: [...participants.values()], expectedBalance };
 }
 
 type ChatTurnResponse = {
@@ -239,7 +300,10 @@ async function handleQuickAction(opts: HandleOpts, turnId: string): Promise<Chat
           : "I can save that transaction. Add the amount and a short note, then send it again.",
       };
     }
-    const currency = parseCurrency(opts.content);
+    const currency = parseExplicitCurrency(opts.content);
+    if (!currency) {
+      return { reply: "I can draft that finance record, but I need the currency first. Send it again with TZS, USD, EUR, or GBP." };
+    }
     const proposal = await createActionProposal({
       conversationId: opts.conversationId,
       turnId,
@@ -264,6 +328,44 @@ async function handleQuickAction(opts: HandleOpts, turnId: string): Promise<Chat
       riskLevel: "low",
     });
     return { reply: "I drafted this as a proposal so you can review it before anything changes.", proposals: [proposal] };
+  }
+
+  if (action.intent === "create_engagement") {
+    const parsed = parseEngagementBreakdown(opts.content);
+    if (!parsed.currency) {
+      return { reply: "I can turn this into an engagement ledger, but I need the currency first. Please resend it with TZS, USD, EUR, or GBP." };
+    }
+    if (parsed.entries.length === 0) {
+      return { reply: "I can create an engagement. Send the title plus money lines like income, expenses, cuts, payables, or balance." };
+    }
+    const proposal = await createActionProposal({
+      conversationId: opts.conversationId,
+      turnId,
+      userId: action.userId,
+      category: "finance",
+      actionType: "create_engagement_with_ledger",
+      resourceType: "engagement",
+      title: `Create engagement: ${parsed.title}`,
+      summary: `Review this ${parsed.currency} engagement ledger before saving ${parsed.entries.length} money line${parsed.entries.length === 1 ? "" : "s"}.`,
+      payload: {
+        title: parsed.title,
+        type: "resale",
+        currency: parsed.currency,
+        participants: parsed.participants,
+        entries: parsed.entries.map((entry) => ({ ...entry, currency: parsed.currency })),
+        expectedBalance: parsed.expectedBalance,
+        description: opts.content,
+      },
+      after: {
+        title: parsed.title,
+        currency: parsed.currency,
+        participants: parsed.participants,
+        entries: parsed.entries,
+        expectedBalance: parsed.expectedBalance,
+      },
+      riskLevel: "medium",
+    });
+    return { reply: "I drafted this as an engagement ledger proposal so you can review the money breakdown before anything is saved.", proposals: [proposal] };
   }
 
   if (action.intent === "check_overdue_invoices") {

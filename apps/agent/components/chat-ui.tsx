@@ -238,6 +238,7 @@ function ReceiptLine({ event }: { event: ConversationEventDTO }) {
 }
 
 const categories: Category[] = [
+  { id: "finance", label: "Finance", icon: CreditCard },
   { id: "clients", label: "Clients", icon: Users },
   { id: "tasks", label: "Tasks", icon: ListChecks },
   { id: "servers", label: "Servers", icon: Server },
@@ -246,6 +247,7 @@ const categories: Category[] = [
 
 const actionsByCategory: Record<AgentCategory, IntentAction[]> = {
   finance: [
+    { id: "create_engagement", label: "Create engagement", prefill: "Create engagement: title, currency, money received, expenses, cuts, payables", detail: "Track a side-business ledger" },
     { id: "add_income", label: "Add income", prefill: "Add income: ", detail: "Log money received" },
     { id: "add_expense", label: "Add expense", prefill: "Add expense: amount, category, vendor, date", detail: "Capture a cost" },
     { id: "record_client_payment", label: "Record client payment", prefill: "Record client payment: client, amount, invoice, payment method", detail: "Mark payment context" },

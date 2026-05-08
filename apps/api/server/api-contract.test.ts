@@ -39,6 +39,9 @@ vi.mock("./store.js", () => {
   return {
     createClient: vi.fn(async () => ({ id: "client_1", name: "Acme", status: "active" })),
     createDeal: vi.fn(async () => ({ id: "deal_1", title: "Deal", stage: "lead", amount: "10", currency: "USD", clientId: "client_1" })),
+    createEngagement: vi.fn(async () => ({ id: "engagement_1", title: "Laptop sale", type: "resale", status: "active", currency: "TZS" })),
+    addEngagementLedgerEntry: vi.fn(async () => ({ id: "engentry_1", engagementId: "engagement_1", entryType: "income", label: "Payment", amount: "10", currency: "TZS" })),
+    addEngagementParticipant: vi.fn(async () => ({ id: "engpart_1", engagementId: "engagement_1", name: "Hamidu", role: "owner" })),
     createInvoice: vi.fn(async () => ({ id: "inv_1", number: "INV-1", status: "draft", amountDue: "10", currency: "USD", dueDate: new Date().toISOString(), clientId: "client_1" })),
     countMemoriesByTier: vi.fn(async () => ({ short: 0, long: 0, permanent: 0 })),
     createAutomation: vi.fn(async () => ({ id: "auto_1", name: "Auto", enabled: true })),
@@ -47,6 +50,9 @@ vi.mock("./store.js", () => {
     getMemoryGraph: vi.fn(async () => ({ nodes: [], links: [] })),
     getFinanceReport: vi.fn(async () => ({ overdueCount: 0, dueSoonCount: 0, reminderDeliveryRate: 0, reminderSent: 0, reminderFailed: 0, aging: { current: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_90_plus: 0 } })),
     getAgentFinanceSummary: vi.fn(async () => ({ overdueCount: 0, dueSoonCount: 0, expectedAmount: "0", expectedCurrency: "USD", pendingApprovalsCount: 0 })),
+    getEngagement: vi.fn(async () => ({ id: "engagement_1", userId: "user_1", title: "Laptop sale", currency: "TZS" })),
+    getEngagementDetail: vi.fn(async () => ({ engagement: { id: "engagement_1", title: "Laptop sale" }, participants: [], ledger: [], summary: { remainingBalance: "0.00" }, audit: [] })),
+    getEngagementSummary: vi.fn(async () => ({ engagementId: "engagement_1", currency: "TZS", grossIncome: "0.00", expenses: "0.00", userProfit: "0.00", payables: "0.00", payablesPaid: "0.00", receivables: "0.00", receivablesReceived: "0.00", refunds: "0.00", adjustments: "0.00", remainingBalance: "0.00", netPosition: "0.00" })),
     getSettings: vi.fn(async () => ({})),
     hybridRecallMemories: vi.fn(async () => []),
     listApprovalsPage: vi.fn(async () => page),
@@ -60,6 +66,9 @@ vi.mock("./store.js", () => {
     listClients: vi.fn(async () => []),
     listDealsPage: vi.fn(async () => page),
     listDeals: vi.fn(async () => []),
+    listEngagementsPage: vi.fn(async () => page),
+    listEngagementLedgerEntries: vi.fn(async () => []),
+    listEngagementParticipants: vi.fn(async () => []),
     listEventsPage: vi.fn(async () => page),
     listEvents: vi.fn(async () => []),
     listInvoicesPage: vi.fn(async () => page),
@@ -87,6 +96,9 @@ vi.mock("./store.js", () => {
     setSetting: vi.fn(async () => {}),
     updateClient: vi.fn(async () => null),
     updateDeal: vi.fn(async () => null),
+    updateEngagement: vi.fn(async () => null),
+    updateEngagementLedgerEntry: vi.fn(async () => null),
+    deleteEngagementLedgerEntry: vi.fn(async () => true),
     updateInvoice: vi.fn(async () => null),
     updateAutomation: vi.fn(async () => null),
   };
@@ -164,6 +176,10 @@ describe("API contract envelopes", () => {
       data: [{ id: "i1", number: "INV-1", status: "issued", amountDue: "50", currency: "USD", dueDate: new Date().toISOString() }] as any,
       meta: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
     });
+    vi.mocked(store.listEngagementsPage).mockResolvedValueOnce({
+      data: [{ id: "e1", title: "Laptop sale", status: "active", type: "resale", currency: "TZS" }] as any,
+      meta: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
+    });
     const res = await fetch(`${baseUrl}/api/page/finance`);
     const body = await res.json();
     expect(res.status).toBe(200);
@@ -171,6 +187,26 @@ describe("API contract envelopes", () => {
     expect(body.data.clients.meta.total).toBe(1);
     expect(body.data.deals.meta.total).toBe(1);
     expect(body.data.invoices.meta.total).toBe(1);
+    expect(body.data.engagements.meta.total).toBe(1);
+  });
+
+  it("returns engagement list and detail envelopes", async () => {
+    vi.mocked(store.listEngagementsPage).mockResolvedValueOnce({
+      data: [{ id: "engagement_1", title: "Laptop sale", status: "active", type: "resale", currency: "TZS" }] as any,
+      meta: { page: 1, pageSize: 10, total: 1, totalPages: 1 },
+    });
+    const listRes = await fetch(`${baseUrl}/api/engagements?pageSize=10&sortBy=updatedAt`);
+    const listBody = await listRes.json();
+    expect(listRes.status).toBe(200);
+    expect(listBody.ok).toBe(true);
+    expect(listBody.data.data[0].title).toBe("Laptop sale");
+    expect(listBody.data.meta.total).toBe(1);
+
+    const detailRes = await fetch(`${baseUrl}/api/engagements/engagement_1`);
+    const detailBody = await detailRes.json();
+    expect(detailRes.status).toBe(200);
+    expect(detailBody.ok).toBe(true);
+    expect(detailBody.data.engagement.id).toBe("engagement_1");
   });
 
   it("returns chat proposal cards in the standardized chat response", async () => {

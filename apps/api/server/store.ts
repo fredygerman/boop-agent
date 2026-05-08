@@ -10,6 +10,10 @@ import {
   clients,
   conversations,
   deals,
+  engagementAuditEvents,
+  engagementLedgerEntries,
+  engagementParticipants,
+  engagements,
   drafts,
   eventSnapshots,
   generalReminders,
@@ -43,6 +47,10 @@ import type {
   ConversationEventDTO,
   ConversationEventType,
   ConversationTimelineItemDTO,
+  EngagementDTO,
+  EngagementLedgerEntryDTO,
+  EngagementParticipantDTO,
+  EngagementSummaryDTO,
   ToolEventDTO,
 } from "@boop/types";
 
@@ -92,6 +100,52 @@ function serializeMessage(row: typeof messages.$inferSelect): ChatMessageDTO {
     role: row.role as ChatMessageDTO["role"],
     content: row.content,
     createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function serializeEngagement(row: typeof engagements.$inferSelect): EngagementDTO {
+  return {
+    id: row.id,
+    userId: row.userId,
+    clientId: row.clientId,
+    dealId: row.dealId,
+    title: row.title,
+    type: row.type,
+    status: row.status,
+    currency: row.currency,
+    description: row.description,
+    notes: row.notes,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function serializeEngagementParticipant(row: typeof engagementParticipants.$inferSelect): EngagementParticipantDTO {
+  return {
+    id: row.id,
+    engagementId: row.engagementId,
+    name: row.name,
+    role: row.role,
+    contact: row.contact,
+    notes: row.notes,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function serializeEngagementLedgerEntry(row: typeof engagementLedgerEntries.$inferSelect): EngagementLedgerEntryDTO {
+  return {
+    id: row.id,
+    engagementId: row.engagementId,
+    participantId: row.participantId,
+    entryType: row.entryType,
+    label: row.label,
+    amount: String(row.amount),
+    currency: row.currency,
+    occurredAt: row.occurredAt.toISOString(),
+    notes: row.notes,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }
 
@@ -1677,6 +1731,283 @@ export async function createTransaction(input: {
   return rows[0];
 }
 
+export async function createEngagement(input: {
+  userId?: string;
+  clientId?: string;
+  dealId?: string;
+  title: string;
+  type?: string;
+  status?: string;
+  currency: string;
+  description?: string;
+  notes?: string;
+  actor?: string;
+}) {
+  if (!input.title?.trim()) throw new Error("engagement title required");
+  if (!input.currency?.trim()) throw new Error("engagement currency required");
+  const rowId = id("engagement");
+  await db.insert(engagements).values({
+    id: rowId,
+    userId: input.userId,
+    clientId: input.clientId,
+    dealId: input.dealId,
+    title: input.title.trim(),
+    type: input.type ?? "other",
+    status: input.status ?? "active",
+    currency: input.currency.trim().toUpperCase(),
+    description: input.description,
+    notes: input.notes,
+  });
+  await recordEngagementAudit({
+    engagementId: rowId,
+    actor: input.actor ?? input.userId ?? "agent-user",
+    action: "engagement_created",
+    payload: { title: input.title, type: input.type ?? "other" },
+  });
+  const rows = await db.select().from(engagements).where(eq(engagements.id, rowId)).limit(1);
+  return serializeEngagement(rows[0]);
+}
+
+export async function updateEngagement(engagementId: string, input: Partial<{
+  title: string;
+  type: string;
+  status: string;
+  currency: string;
+  description: string | null;
+  notes: string | null;
+  clientId: string | null;
+  dealId: string | null;
+}>) {
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  for (const key of ["title", "type", "status", "currency", "description", "notes", "clientId", "dealId"] as const) {
+    if (input[key] !== undefined) patch[key] = key === "currency" && typeof input[key] === "string" ? input[key].toUpperCase() : input[key];
+  }
+  await db.update(engagements).set(patch).where(eq(engagements.id, engagementId));
+  const rows = await db.select().from(engagements).where(eq(engagements.id, engagementId)).limit(1);
+  if (!rows[0]) return null;
+  await recordEngagementAudit({
+    engagementId,
+    actor: "agent-user",
+    action: "engagement_updated",
+    payload: input,
+  });
+  return serializeEngagement(rows[0]);
+}
+
+export async function listEngagementsPage(input: PageParams & { userId?: string; status?: string; type?: string; search?: string; sortBy?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [];
+  if (input.userId) predicates.push(eq(engagements.userId, input.userId));
+  if (input.status) predicates.push(eq(engagements.status, input.status));
+  if (input.type) predicates.push(eq(engagements.type, input.type));
+  if (input.search) predicates.push(or(ilike(engagements.title, `%${input.search}%`), ilike(engagements.description, `%${input.search}%`), ilike(engagements.notes, `%${input.search}%`)));
+  const where = predicates.length ? and(...predicates) : undefined;
+  const sortBy = assertAllowedSortBy(input.sortBy, ["updatedAt", "createdAt", "title", "status", "type"], "updatedAt");
+  const sortColumn = sortBy === "createdAt" ? engagements.createdAt : sortBy === "title" ? engagements.title : sortBy === "status" ? engagements.status : sortBy === "type" ? engagements.type : engagements.updatedAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+  const rows = await db.select().from(engagements).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(engagements).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows.map(serializeEngagement), meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function getEngagement(engagementId: string) {
+  const rows = await db.select().from(engagements).where(eq(engagements.id, engagementId)).limit(1);
+  return rows[0] ? serializeEngagement(rows[0]) : null;
+}
+
+export async function addEngagementParticipant(input: {
+  engagementId: string;
+  name: string;
+  role?: string;
+  contact?: string;
+  notes?: string;
+  actor?: string;
+}) {
+  if (!input.name?.trim()) throw new Error("participant name required");
+  const rowId = id("engpart");
+  await db.insert(engagementParticipants).values({
+    id: rowId,
+    engagementId: input.engagementId,
+    name: input.name.trim(),
+    role: input.role ?? "other",
+    contact: input.contact,
+    notes: input.notes,
+  });
+  await recordEngagementAudit({
+    engagementId: input.engagementId,
+    actor: input.actor ?? "agent-user",
+    action: "participant_added",
+    payload: { name: input.name, role: input.role ?? "other" },
+  });
+  const rows = await db.select().from(engagementParticipants).where(eq(engagementParticipants.id, rowId)).limit(1);
+  return serializeEngagementParticipant(rows[0]);
+}
+
+export async function listEngagementParticipants(engagementId: string) {
+  const rows = await db.select().from(engagementParticipants).where(eq(engagementParticipants.engagementId, engagementId)).orderBy(asc(engagementParticipants.createdAt));
+  return rows.map(serializeEngagementParticipant);
+}
+
+export async function addEngagementLedgerEntry(input: {
+  engagementId: string;
+  participantId?: string | null;
+  entryType: string;
+  label: string;
+  amount: number;
+  currency: string;
+  occurredAt?: string;
+  notes?: string;
+  actor?: string;
+}) {
+  if (!input.entryType?.trim()) throw new Error("ledger entry type required");
+  if (!input.label?.trim()) throw new Error("ledger label required");
+  if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("ledger amount must be positive");
+  if (!input.currency?.trim()) throw new Error("ledger currency required");
+  const rowId = id("engentry");
+  await db.insert(engagementLedgerEntries).values({
+    id: rowId,
+    engagementId: input.engagementId,
+    participantId: input.participantId ?? null,
+    entryType: input.entryType,
+    label: input.label.trim(),
+    amount: String(input.amount),
+    currency: input.currency.trim().toUpperCase(),
+    occurredAt: input.occurredAt ? new Date(input.occurredAt) : new Date(),
+    notes: input.notes,
+  });
+  await recordEngagementAudit({
+    engagementId: input.engagementId,
+    actor: input.actor ?? "agent-user",
+    action: "ledger_entry_added",
+    payload: { entryType: input.entryType, label: input.label, amount: input.amount },
+  });
+  const rows = await db.select().from(engagementLedgerEntries).where(eq(engagementLedgerEntries.id, rowId)).limit(1);
+  return serializeEngagementLedgerEntry(rows[0]);
+}
+
+export async function updateEngagementLedgerEntry(entryId: string, input: Partial<{
+  participantId: string | null;
+  entryType: string;
+  label: string;
+  amount: number;
+  currency: string;
+  occurredAt: string;
+  notes: string | null;
+}>) {
+  const existing = await db.select().from(engagementLedgerEntries).where(eq(engagementLedgerEntries.id, entryId)).limit(1);
+  if (!existing[0]) return null;
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  if (input.participantId !== undefined) patch.participantId = input.participantId;
+  if (input.entryType !== undefined) patch.entryType = input.entryType;
+  if (input.label !== undefined) patch.label = input.label;
+  if (input.amount !== undefined) {
+    if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error("ledger amount must be positive");
+    patch.amount = String(input.amount);
+  }
+  if (input.currency !== undefined) patch.currency = input.currency.toUpperCase();
+  if (input.occurredAt !== undefined) patch.occurredAt = new Date(input.occurredAt);
+  if (input.notes !== undefined) patch.notes = input.notes;
+  await db.update(engagementLedgerEntries).set(patch).where(eq(engagementLedgerEntries.id, entryId));
+  await recordEngagementAudit({
+    engagementId: existing[0].engagementId,
+    actor: "agent-user",
+    action: "ledger_entry_updated",
+    payload: { before: serializeEngagementLedgerEntry(existing[0]), after: input },
+  });
+  const rows = await db.select().from(engagementLedgerEntries).where(eq(engagementLedgerEntries.id, entryId)).limit(1);
+  return serializeEngagementLedgerEntry(rows[0]);
+}
+
+export async function deleteEngagementLedgerEntry(entryId: string) {
+  const existing = await db.select().from(engagementLedgerEntries).where(eq(engagementLedgerEntries.id, entryId)).limit(1);
+  if (!existing[0]) return false;
+  await db.delete(engagementLedgerEntries).where(eq(engagementLedgerEntries.id, entryId));
+  await recordEngagementAudit({
+    engagementId: existing[0].engagementId,
+    actor: "agent-user",
+    action: "ledger_entry_deleted",
+    payload: { entry: serializeEngagementLedgerEntry(existing[0]) },
+  });
+  return true;
+}
+
+export async function listEngagementLedgerEntries(engagementId: string) {
+  const rows = await db.select().from(engagementLedgerEntries).where(eq(engagementLedgerEntries.engagementId, engagementId)).orderBy(asc(engagementLedgerEntries.occurredAt));
+  return rows.map(serializeEngagementLedgerEntry);
+}
+
+export async function recordEngagementAudit(input: { engagementId: string; actor: string; action: string; payload?: Record<string, unknown> }) {
+  await db.insert(engagementAuditEvents).values({
+    id: id("engaudit"),
+    engagementId: input.engagementId,
+    actor: input.actor,
+    action: input.action,
+    payload: JSON.stringify(input.payload ?? {}),
+  });
+}
+
+export async function listEngagementAuditEvents(engagementId: string) {
+  return db.select().from(engagementAuditEvents).where(eq(engagementAuditEvents.engagementId, engagementId)).orderBy(desc(engagementAuditEvents.createdAt));
+}
+
+function moneyTotal(rows: Array<typeof engagementLedgerEntries.$inferSelect>, types: string[]) {
+  return rows
+    .filter((row) => types.includes(row.entryType))
+    .reduce((sum, row) => sum + Number(row.amount ?? 0), 0);
+}
+
+function fixedMoney(value: number) {
+  return value.toFixed(2);
+}
+
+export async function getEngagementSummary(engagementId?: string | null): Promise<EngagementSummaryDTO> {
+  if (!engagementId) throw new Error("engagement id required");
+  const [engagement] = await db.select().from(engagements).where(eq(engagements.id, engagementId)).limit(1);
+  if (!engagement) throw new Error("engagement not found");
+  const rows = await db.select().from(engagementLedgerEntries).where(eq(engagementLedgerEntries.engagementId, engagementId));
+  const grossIncome = moneyTotal(rows, ["income", "receivable_received"]);
+  const expenses = moneyTotal(rows, ["expense"]);
+  const userProfit = moneyTotal(rows, ["user_cut"]);
+  const payables = moneyTotal(rows, ["payable"]);
+  const payablesPaid = moneyTotal(rows, ["payable_paid"]);
+  const receivables = moneyTotal(rows, ["receivable"]);
+  const receivablesReceived = moneyTotal(rows, ["receivable_received"]);
+  const refunds = moneyTotal(rows, ["refund"]);
+  const adjustments = rows
+    .filter((row) => row.entryType === "adjustment")
+    .reduce((sum, row) => sum + Number(row.amount ?? 0), 0);
+  const remainingBalance = grossIncome - expenses - userProfit - payables - payablesPaid - refunds + adjustments;
+  const netPosition = grossIncome + receivables - expenses - userProfit - payables - refunds + adjustments;
+  return {
+    engagementId,
+    currency: engagement.currency,
+    grossIncome: fixedMoney(grossIncome),
+    expenses: fixedMoney(expenses),
+    userProfit: fixedMoney(userProfit),
+    payables: fixedMoney(payables),
+    payablesPaid: fixedMoney(payablesPaid),
+    receivables: fixedMoney(receivables),
+    receivablesReceived: fixedMoney(receivablesReceived),
+    refunds: fixedMoney(refunds),
+    adjustments: fixedMoney(adjustments),
+    remainingBalance: fixedMoney(remainingBalance),
+    netPosition: fixedMoney(netPosition),
+  };
+}
+
+export async function getEngagementDetail(engagementId: string) {
+  const engagement = await getEngagement(engagementId);
+  if (!engagement) return null;
+  const [participants, ledger, summary, audit] = await Promise.all([
+    listEngagementParticipants(engagementId),
+    listEngagementLedgerEntries(engagementId),
+    getEngagementSummary(engagementId),
+    listEngagementAuditEvents(engagementId),
+  ]);
+  return { engagement, participants, ledger, summary, audit };
+}
+
 export async function createActionProposal(input: {
   conversationId: string;
   turnId?: string;
@@ -1882,6 +2213,13 @@ function numberFromPayload(payload: Record<string, unknown>, key: string): numbe
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function arrayFromPayload(payload: Record<string, unknown>, key: string): Record<string, unknown>[] {
+  const value = payload[key];
+  return Array.isArray(value)
+    ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))
+    : [];
+}
+
 async function executeActionProposal(proposal: typeof actionProposals.$inferSelect, actor: string) {
   const payload = parseJsonObject(proposal.payload) ?? {};
   if (["high", "critical"].includes(proposal.riskLevel)) {
@@ -1910,6 +2248,120 @@ async function executeActionProposal(proposal: typeof actionProposals.$inferSele
       occurredAt: stringFromPayload(payload, "occurredAt"),
     });
     return { executed: true, resourceType: "transaction", resourceId: row.id, result: row };
+  }
+
+  if (proposal.actionType === "create_engagement_with_ledger") {
+    const title = stringFromPayload(payload, "title");
+    const currency = stringFromPayload(payload, "currency");
+    if (!title) throw new Error("engagement proposal requires title");
+    if (!currency) throw new Error("engagement proposal requires explicit currency");
+    const entries = arrayFromPayload(payload, "entries");
+    if (!entries.length) throw new Error("engagement proposal requires ledger entries");
+    const engagement = await createEngagement({
+      userId: proposal.userId ?? undefined,
+      clientId: stringFromPayload(payload, "clientId"),
+      dealId: stringFromPayload(payload, "dealId"),
+      title,
+      type: stringFromPayload(payload, "type") ?? "other",
+      status: stringFromPayload(payload, "status") ?? "active",
+      currency,
+      description: stringFromPayload(payload, "description") ?? proposal.summary,
+      notes: stringFromPayload(payload, "notes"),
+      actor,
+    });
+    const participantsByName = new Map<string, string>();
+    for (const participant of arrayFromPayload(payload, "participants")) {
+      const name = stringFromPayload(participant, "name");
+      if (!name) continue;
+      const row = await addEngagementParticipant({
+        engagementId: engagement.id,
+        name,
+        role: stringFromPayload(participant, "role") ?? "other",
+        contact: stringFromPayload(participant, "contact"),
+        notes: stringFromPayload(participant, "notes"),
+        actor,
+      });
+      participantsByName.set(name.toLowerCase(), row.id);
+    }
+    for (const entry of entries) {
+      const entryType = stringFromPayload(entry, "entryType");
+      const label = stringFromPayload(entry, "label");
+      const amount = numberFromPayload(entry, "amount");
+      if (!entryType || !label || !amount) throw new Error("each engagement ledger entry requires entryType, label, and positive amount");
+      const participantName = stringFromPayload(entry, "participantName");
+      await addEngagementLedgerEntry({
+        engagementId: engagement.id,
+        participantId: stringFromPayload(entry, "participantId") ?? (participantName ? participantsByName.get(participantName.toLowerCase()) : undefined),
+        entryType,
+        label,
+        amount,
+        currency: stringFromPayload(entry, "currency") ?? currency,
+        occurredAt: stringFromPayload(entry, "occurredAt"),
+        notes: stringFromPayload(entry, "notes"),
+        actor,
+      });
+    }
+    const summary = await getEngagementSummary(engagement.id);
+    return { executed: true, resourceType: "engagement", resourceId: engagement.id, result: { engagement, summary } };
+  }
+
+  if (proposal.actionType === "add_engagement_ledger_entry") {
+    const engagementId = proposal.resourceId ?? stringFromPayload(payload, "engagementId");
+    const entryType = stringFromPayload(payload, "entryType");
+    const label = stringFromPayload(payload, "label");
+    const amount = numberFromPayload(payload, "amount");
+    const currency = stringFromPayload(payload, "currency");
+    if (!engagementId || !entryType || !label || !amount || !currency) throw new Error("ledger proposal requires engagementId, entryType, label, amount, and currency");
+    const row = await addEngagementLedgerEntry({
+      engagementId,
+      participantId: stringFromPayload(payload, "participantId"),
+      entryType,
+      label,
+      amount,
+      currency,
+      occurredAt: stringFromPayload(payload, "occurredAt"),
+      notes: stringFromPayload(payload, "notes"),
+      actor,
+    });
+    const summary = await getEngagementSummary(engagementId);
+    return { executed: true, resourceType: "engagement", resourceId: engagementId, result: { entry: row, summary } };
+  }
+
+  if (proposal.actionType === "update_engagement_ledger_entry") {
+    const entryId = proposal.resourceId ?? stringFromPayload(payload, "entryId");
+    if (!entryId) throw new Error("ledger update proposal requires entryId");
+    const row = await updateEngagementLedgerEntry(entryId, {
+      participantId: payload.participantId === null ? null : stringFromPayload(payload, "participantId"),
+      entryType: stringFromPayload(payload, "entryType"),
+      label: stringFromPayload(payload, "label"),
+      amount: numberFromPayload(payload, "amount"),
+      currency: stringFromPayload(payload, "currency"),
+      occurredAt: stringFromPayload(payload, "occurredAt"),
+      notes: payload.notes === null ? null : stringFromPayload(payload, "notes"),
+    });
+    if (!row) throw new Error("ledger entry not found");
+    const summary = await getEngagementSummary(row.engagementId);
+    return { executed: true, resourceType: "engagement", resourceId: row.engagementId, result: { entry: row, summary } };
+  }
+
+  if (proposal.actionType === "mark_engagement_settled") {
+    const engagementId = proposal.resourceId ?? stringFromPayload(payload, "engagementId");
+    const amount = numberFromPayload(payload, "amount");
+    const currency = stringFromPayload(payload, "currency");
+    if (!engagementId || !amount || !currency) throw new Error("settlement proposal requires engagementId, amount, and currency");
+    const row = await addEngagementLedgerEntry({
+      engagementId,
+      entryType: "payable_paid",
+      label: stringFromPayload(payload, "label") ?? "Settlement paid",
+      amount,
+      currency,
+      occurredAt: stringFromPayload(payload, "occurredAt"),
+      notes: stringFromPayload(payload, "notes"),
+      actor,
+    });
+    const summary = await getEngagementSummary(engagementId);
+    if (Number(summary.remainingBalance) === 0) await updateEngagement(engagementId, { status: "settled" });
+    return { executed: true, resourceType: "engagement", resourceId: engagementId, result: { entry: row, summary } };
   }
 
   if (proposal.actionType === "create_general_reminder") {

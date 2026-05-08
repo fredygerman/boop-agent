@@ -100,6 +100,76 @@ export interface DealDTO {
   updatedAt: string;
 }
 
+export type EngagementStatus = "active" | "settled" | "cancelled" | "archived";
+export type EngagementType = "resale" | "commission" | "client_project" | "side_business" | "errand" | "other";
+export type EngagementParticipantRole = "owner" | "customer" | "partner" | "client" | "vendor" | "runner" | "other";
+export type EngagementLedgerEntryType =
+  | "income"
+  | "expense"
+  | "user_cut"
+  | "payable"
+  | "payable_paid"
+  | "receivable"
+  | "receivable_received"
+  | "refund"
+  | "adjustment";
+
+export interface EngagementDTO {
+  id: string;
+  userId?: string | null;
+  clientId?: string | null;
+  dealId?: string | null;
+  title: string;
+  type: EngagementType | string;
+  status: EngagementStatus | string;
+  currency: string;
+  description?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EngagementParticipantDTO {
+  id: string;
+  engagementId: string;
+  name: string;
+  role: EngagementParticipantRole | string;
+  contact?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EngagementLedgerEntryDTO {
+  id: string;
+  engagementId: string;
+  participantId?: string | null;
+  entryType: EngagementLedgerEntryType | string;
+  label: string;
+  amount: string;
+  currency: string;
+  occurredAt: string;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EngagementSummaryDTO {
+  engagementId: string;
+  currency: string;
+  grossIncome: string;
+  expenses: string;
+  userProfit: string;
+  payables: string;
+  payablesPaid: string;
+  receivables: string;
+  receivablesReceived: string;
+  refunds: string;
+  adjustments: string;
+  remainingBalance: string;
+  netPosition: string;
+}
+
 export interface InvoiceDTO {
   id: string;
   clientId: string;
@@ -209,6 +279,12 @@ export type AgentIntent =
   | "check_overdue_invoices"
   | "schedule_payment_reminder"
   | "create_approval_request"
+  | "create_engagement"
+  | "add_engagement_entry"
+  | "update_engagement_entry"
+  | "mark_engagement_paid"
+  | "summarize_engagement"
+  | "close_engagement"
   | "add_client_note"
   | "create_deal"
   | "follow_up_client"

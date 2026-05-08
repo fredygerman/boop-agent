@@ -78,6 +78,23 @@ function previewForProposal(proposal: ActionProposalDTO): { icon: "calendar" | "
     };
   }
 
+  if (proposal.actionType.includes("engagement")) {
+    const source = proposal.after ?? proposal.payload;
+    const entries = Array.isArray(source.entries) ? source.entries as Array<Record<string, unknown>> : [];
+    const participants = Array.isArray(source.participants) ? source.participants as Array<Record<string, unknown>> : [];
+    return {
+      icon: "default",
+      actionLabel: proposal.actionType === "create_engagement_with_ledger" ? "Create engagement ledger" : titleize(proposal.actionType),
+      fields: [
+        { label: "Engagement", value: source.title ?? proposal.title },
+        { label: "Currency", value: source.currency },
+        { label: "Expected balance", value: source.expectedBalance },
+        { label: "Participants", value: participants.map((p) => `${p.name ?? "Unknown"}${p.role ? ` (${p.role})` : ""}`).join(", ") },
+        { label: "Ledger lines", value: entries.map((entry) => `${titleize(String(entry.entryType ?? "entry"))}: ${entry.label ?? "Line"} · ${entry.amount}`).join("\n") },
+      ].filter((field) => field.value !== undefined && field.value !== ""),
+    };
+  }
+
   const source = proposal.before ? proposal.after : proposal.after ?? proposal.payload;
   return {
     icon: "default",

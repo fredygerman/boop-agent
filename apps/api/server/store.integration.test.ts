@@ -40,6 +40,10 @@ describeIfDb("store integration (postgres)", () => {
       truncate table
         conversation_events,
         action_proposals,
+        engagement_audit_events,
+        engagement_ledger_entries,
+        engagement_participants,
+        engagements,
         notifications,
         push_subscriptions,
         general_reminders,
@@ -224,5 +228,138 @@ describeIfDb("store integration (postgres)", () => {
       order: "desc",
     });
     expect(approvalsPage.data.some((row: any) => row.id === approval.id)).toBe(true);
+  }, 20000);
+
+  it("creates an engagement ledger and computes full accounting summary", async () => {
+    await seedUser("user_engagement_1");
+
+    const engagement = await store.createEngagement({
+      userId: "user_engagement_1",
+      title: "Hamidu laptop sale",
+      type: "resale",
+      status: "active",
+      currency: "TZS",
+      description: "Sell a friend's laptop and settle the balance.",
+    });
+
+    await store.addEngagementParticipant({
+      engagementId: engagement.id,
+      name: "Hamidu",
+      role: "owner",
+    });
+
+    await store.addEngagementParticipant({
+      engagementId: engagement.id,
+      name: "Customer",
+      role: "customer",
+    });
+
+    await store.addEngagementLedgerEntry({
+      engagementId: engagement.id,
+      entryType: "income",
+      label: "Customer payment",
+      amount: 360000,
+      currency: "TZS",
+    });
+    await store.addEngagementLedgerEntry({
+      engagementId: engagement.id,
+      entryType: "expense",
+      label: "Transport",
+      amount: 2000,
+      currency: "TZS",
+    });
+    await store.addEngagementLedgerEntry({
+      engagementId: engagement.id,
+      entryType: "expense",
+      label: "Transport",
+      amount: 8000,
+      currency: "TZS",
+    });
+    await store.addEngagementLedgerEntry({
+      engagementId: engagement.id,
+      entryType: "user_cut",
+      label: "Fredy cut",
+      amount: 20000,
+      currency: "TZS",
+    });
+    await store.addEngagementLedgerEntry({
+      engagementId: engagement.id,
+      entryType: "payable",
+      label: "Hamidu cut",
+      amount: 20000,
+      currency: "TZS",
+    });
+
+    const summary = await store.getEngagementSummary(engagement.id);
+
+    expect(summary.grossIncome).toBe("360000.00");
+    expect(summary.expenses).toBe("10000.00");
+    expect(summary.userProfit).toBe("20000.00");
+    expect(summary.payables).toBe("20000.00");
+    expect(summary.remainingBalance).toBe("310000.00");
+    expect(summary.currency).toBe("TZS");
+  }, 20000);
+
+  it("approves an engagement proposal and creates ledger records with receipt", async () => {
+    await seedUser("user_engagement_2");
+    await store.saveMessage({
+      conversationId: "conv_engagement_1",
+      role: "user",
+      content: "Laptop sale customer paid 360k transport 2k transport 8k Fredy cut 20k Hamidu cut 20k",
+      turnId: "turn_engagement_1",
+    });
+
+    const proposal = await store.createActionProposal({
+      conversationId: "conv_engagement_1",
+      turnId: "turn_engagement_1",
+      userId: "user_engagement_2",
+      category: "finance",
+      actionType: "create_engagement_with_ledger",
+      resourceType: "engagement",
+      title: "Create engagement: Hamidu laptop sale",
+      summary: "Review the laptop sale ledger before saving it.",
+      payload: {
+        title: "Hamidu laptop sale",
+        type: "resale",
+        currency: "TZS",
+        participants: [
+          { name: "Hamidu", role: "owner" },
+          { name: "Customer", role: "customer" },
+        ],
+        entries: [
+          { entryType: "income", label: "Customer payment", amount: 360000 },
+          { entryType: "expense", label: "Transport", amount: 2000 },
+          { entryType: "expense", label: "Transport", amount: 8000 },
+          { entryType: "user_cut", label: "Fredy cut", amount: 20000 },
+          { entryType: "payable", label: "Hamidu cut", amount: 20000 },
+        ],
+      },
+    });
+
+    const approved = await store.approveActionProposal({
+      proposalId: proposal.id,
+      actor: "tester",
+    });
+
+    expect(approved?.status).toBe("executed");
+    expect(approved?.resourceType).toBe("engagement");
+    expect(approved?.resourceId).toMatch(/^engagement_/);
+
+    const summary = await store.getEngagementSummary(approved?.resourceId);
+    expect(summary.remainingBalance).toBe("310000.00");
+
+    const timeline = await store.listConversationTimelinePage("conv_engagement_1", {
+      page: 1,
+      pageSize: 50,
+      order: "asc",
+    });
+    expect(
+      timeline.data.some(
+        (item: any) =>
+          item.type === "receipt" &&
+          typeof item.event?.payload?.summary === "string" &&
+          item.event.payload.summary.includes("Approved"),
+      ),
+    ).toBe(true);
   }, 20000);
 });

@@ -18,6 +18,9 @@ import { emitLog, newTraceId } from "./observability.js";
 import {
   createClient,
   createDeal,
+  createEngagement,
+  addEngagementLedgerEntry,
+  addEngagementParticipant,
   createInvoice,
   countMemoriesByTier,
   createAutomation,
@@ -26,6 +29,9 @@ import {
   getMemoryGraph,
   getFinanceReport,
   getAgentFinanceSummary,
+  getEngagement,
+  getEngagementDetail,
+  getEngagementSummary,
   getSettings,
   hybridRecallMemories,
   listApprovalsPage,
@@ -39,6 +45,9 @@ import {
   listClients,
   listDealsPage,
   listDeals,
+  listEngagementsPage,
+  listEngagementLedgerEntries,
+  listEngagementParticipants,
   listEventsPage,
   listEvents,
   listInvoicesPage,
@@ -69,6 +78,9 @@ import {
   setSetting,
   updateClient,
   updateDeal,
+  updateEngagement,
+  updateEngagementLedgerEntry,
+  deleteEngagementLedgerEntry,
   updateInvoice,
   updateAutomation,
 } from "./store.js";
@@ -353,6 +365,128 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
     res.json(ok(row));
   });
 
+  app.get("/api/engagements", async (req, res) => {
+    const q = parseListQuery(req);
+    const page = await listEngagementsPage({
+      page: q.page,
+      pageSize: q.pageSize,
+      sortBy: assertAllowedSortBy(q.sortBy, ["updatedAt", "createdAt", "title", "status", "type"], "updatedAt"),
+      order: q.order,
+      search: q.search,
+      status: req.query.status ? String(req.query.status) : undefined,
+      type: req.query.type ? String(req.query.type) : undefined,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/engagements", async (req, res) => {
+    try {
+      const row = await createEngagement({
+        userId: req.body?.userId ? String(req.body.userId) : undefined,
+        clientId: req.body?.clientId ? String(req.body.clientId) : undefined,
+        dealId: req.body?.dealId ? String(req.body.dealId) : undefined,
+        title: String(req.body?.title || ""),
+        type: req.body?.type ? String(req.body.type) : "other",
+        status: req.body?.status ? String(req.body.status) : "active",
+        currency: String(req.body?.currency || ""),
+        description: req.body?.description ? String(req.body.description) : undefined,
+        notes: req.body?.notes ? String(req.body.notes) : undefined,
+      });
+      res.status(201).json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "engagement create failed"));
+    }
+  });
+
+  app.get("/api/engagements/:id", async (req, res) => {
+    const detail = await getEngagementDetail(req.params.id);
+    if (!detail) {
+      res.status(404).json(err("NOT_FOUND", "engagement not found"));
+      return;
+    }
+    res.json(ok(detail));
+  });
+
+  app.patch("/api/engagements/:id", async (req, res) => {
+    const row = await updateEngagement(req.params.id, req.body ?? {});
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "engagement not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.get("/api/engagements/:id/summary", async (req, res) => {
+    try {
+      res.json(ok(await getEngagementSummary(req.params.id)));
+    } catch (error) {
+      res.status(404).json(err("NOT_FOUND", error instanceof Error ? error.message : "engagement not found"));
+    }
+  });
+
+  app.get("/api/engagements/:id/ledger", async (req, res) => {
+    res.json(ok(await listEngagementLedgerEntries(req.params.id)));
+  });
+
+  app.post("/api/engagements/:id/ledger", async (req, res) => {
+    try {
+      const row = await addEngagementLedgerEntry({
+        engagementId: req.params.id,
+        participantId: req.body?.participantId ? String(req.body.participantId) : undefined,
+        entryType: String(req.body?.entryType || ""),
+        label: String(req.body?.label || ""),
+        amount: Number(req.body?.amount),
+        currency: String(req.body?.currency || ""),
+        occurredAt: req.body?.occurredAt ? String(req.body.occurredAt) : undefined,
+        notes: req.body?.notes ? String(req.body.notes) : undefined,
+      });
+      res.status(201).json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "ledger entry create failed"));
+    }
+  });
+
+  app.patch("/api/engagements/:id/ledger/:entryId", async (req, res) => {
+    try {
+      const row = await updateEngagementLedgerEntry(req.params.entryId, req.body ?? {});
+      if (!row) {
+        res.status(404).json(err("NOT_FOUND", "ledger entry not found"));
+        return;
+      }
+      res.json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "ledger entry update failed"));
+    }
+  });
+
+  app.delete("/api/engagements/:id/ledger/:entryId", async (req, res) => {
+    const deleted = await deleteEngagementLedgerEntry(req.params.entryId);
+    if (!deleted) {
+      res.status(404).json(err("NOT_FOUND", "ledger entry not found"));
+      return;
+    }
+    res.json(ok({ deleted: true }));
+  });
+
+  app.get("/api/engagements/:id/participants", async (req, res) => {
+    res.json(ok(await listEngagementParticipants(req.params.id)));
+  });
+
+  app.post("/api/engagements/:id/participants", async (req, res) => {
+    try {
+      const row = await addEngagementParticipant({
+        engagementId: req.params.id,
+        name: String(req.body?.name || ""),
+        role: req.body?.role ? String(req.body.role) : "other",
+        contact: req.body?.contact ? String(req.body.contact) : undefined,
+        notes: req.body?.notes ? String(req.body.notes) : undefined,
+      });
+      res.status(201).json(ok(row));
+    } catch (error) {
+      res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "participant create failed"));
+    }
+  });
+
   app.get("/api/invoices", async (req, res) => {
     const q = parseListQuery(req);
     const sortBy = assertAllowedSortBy(q.sortBy, ["dueDate", "updatedAt", "number", "status", "amountDue"], "dueDate");
@@ -434,7 +568,8 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
     const clientsQ = parseScopedListQuery(req, "clients");
     const dealsQ = parseScopedListQuery(req, "deals");
     const invoicesQ = parseScopedListQuery(req, "invoices");
-    const [clients, deals, invoices] = await Promise.all([
+    const engagementsQ = parseScopedListQuery(req, "engagements");
+    const [clients, deals, invoices, engagements] = await Promise.all([
       listClientsPage({
         page: clientsQ.page,
         pageSize: clientsQ.pageSize,
@@ -459,8 +594,17 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
         search: invoicesQ.search,
         status: req.query.invoicesStatus ? String(req.query.invoicesStatus) : undefined,
       }),
+      listEngagementsPage({
+        page: engagementsQ.page,
+        pageSize: engagementsQ.pageSize,
+        sortBy: assertAllowedSortBy(engagementsQ.sortBy, ["updatedAt", "createdAt", "title", "status", "type"], "updatedAt"),
+        order: engagementsQ.order,
+        search: engagementsQ.search,
+        status: req.query.engagementsStatus ? String(req.query.engagementsStatus) : undefined,
+        type: req.query.engagementsType ? String(req.query.engagementsType) : undefined,
+      }),
     ]);
-    res.json(ok({ clients, deals, invoices }));
+    res.json(ok({ clients, deals, invoices, engagements }));
   });
 
   app.get("/api/page/automations", async (req, res) => {
@@ -754,6 +898,32 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
     res.json(ok(page));
   });
 
+  app.get("/api/agent/engagements/recent", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const page = await listEngagementsPage({
+      userId: identity.userId,
+      page: 1,
+      pageSize: req.query.limit ? Math.min(Math.max(Number(req.query.limit), 1), 20) : 6,
+      sortBy: "updatedAt",
+      order: "desc",
+      status: req.query.status ? String(req.query.status) : undefined,
+      search: req.query.search ? String(req.query.search) : undefined,
+    });
+    res.json(ok(page));
+  });
+
+  app.get("/api/agent/engagements/:id/summary", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const engagement = await getEngagement(req.params.id);
+    if (!engagement || engagement.userId !== identity.userId) {
+      res.status(404).json(err("NOT_FOUND", "engagement not found"));
+      return;
+    }
+    res.json(ok(await getEngagementSummary(req.params.id)));
+  });
+
   app.post("/api/agent/transactions", async (req, res) => {
     const identity = requireInternal(req, res);
     if (!identity) return;
@@ -763,7 +933,11 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
       res.status(400).json(err("VALIDATION_ERROR", "type and positive amount required"));
       return;
     }
-    const currency = req.body?.currency ? String(req.body.currency) : "USD";
+    const currency = req.body?.currency ? String(req.body.currency).toUpperCase() : "";
+    if (!currency) {
+      res.status(400).json(err("VALIDATION_ERROR", "currency required"));
+      return;
+    }
     const row = await createActionProposal({
       conversationId: req.body?.conversationId ? String(req.body.conversationId) : `web:${identity.userId}`,
       userId: identity.userId,

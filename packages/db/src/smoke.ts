@@ -1,3 +1,4 @@
+import "./env-setup.js";
 import { sql } from "drizzle-orm";
 import { db, pool } from "./client.js";
 

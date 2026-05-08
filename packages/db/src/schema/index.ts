@@ -14,6 +14,7 @@ export * from "./automations";
 export * from "./automationRuns";
 export * from "./clients";
 export * from "./deals";
+export * from "./engagements";
 export * from "./invoices";
 export * from "./paymentSchedules";
 export * from "./approvals";
