@@ -1,16 +1,18 @@
+"use client";
+
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
-import { useOutletContext } from "react-router-dom";
-import { DataTable, type TableMeta } from "../components/data-table/data-table.js";
-import { TableFilters } from "../components/data-table/table-filters.js";
-import { fetchApi } from "../lib/api.js";
+import { useDashboardTheme } from "../components/dashboard-theme";
+import { DataTable, type TableMeta } from "../components/data-table/data-table";
+import { TableFilters } from "../components/data-table/table-filters";
+import { fetchApi } from "../lib/api";
 
 type EventRow = { id: string; source: string; title: string; detail: string; at: string };
 const emptyMeta: TableMeta = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
 
 export function EventsPage() {
-  const { isDark } = useOutletContext<{ isDark: boolean }>();
+  const { isDark } = useDashboardTheme();
   const [query, setQuery] = useQueryStates({
     page: parseAsInteger.withDefault(1),
     pageSize: parseAsInteger.withDefault(20),

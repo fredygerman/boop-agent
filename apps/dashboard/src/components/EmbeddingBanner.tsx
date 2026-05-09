@@ -1,5 +1,7 @@
+"use client";
+
 import { useCallback, useEffect, useState } from "react";
-import { useSocket } from "../lib/useSocket.js";
+import { useSocket } from "../lib/useSocket";
 
 interface Status {
   provider: "voyage" | "openai" | "local";

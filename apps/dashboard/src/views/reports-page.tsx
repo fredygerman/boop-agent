@@ -1,7 +1,9 @@
+"use client";
+
 import { useEffect, useState } from "react";
-import { useOutletContext } from "react-router-dom";
-import { FinanceReportsPanel } from "../components/dashboard/finance-reports-panel.js";
-import { fetchApi } from "../lib/api.js";
+import { useDashboardTheme } from "../components/dashboard-theme";
+import { FinanceReportsPanel } from "../components/dashboard/finance-reports-panel";
+import { fetchApi } from "../lib/api";
 
 type Invoice = { id: string; number: string; status: string; amountDue: string; currency: string; dueDate: string };
 type FinanceReport = {
@@ -14,7 +16,7 @@ type FinanceReport = {
 };
 
 export function ReportsPage() {
-  const { isDark } = useOutletContext<{ isDark: boolean }>();
+  const { isDark } = useDashboardTheme();
   const [report, setReport] = useState<FinanceReport | null>(null);
   const [overdueInvoices, setOverdueInvoices] = useState<Invoice[]>([]);
 

@@ -1,11 +1,17 @@
-import { Suspense, lazy, useEffect, useState } from "react";
-import { useOutletContext } from "react-router-dom";
-import { fetchApi } from "../lib/api.js";
+"use client";
 
-const MemoryGraphView = lazy(() => import("../components/MemoryGraphView.js"));
+import dynamic from "next/dynamic";
+import { useEffect, useState } from "react";
+import { useDashboardTheme } from "../components/dashboard-theme";
+import { fetchApi } from "../lib/api";
+
+const MemoryGraphView = dynamic(() => import("../components/MemoryGraphView"), {
+  ssr: false,
+  loading: () => <div className="opacity-70 text-sm">Loading memory graph...</div>,
+});
 
 export function MemoryPage() {
-  const { isDark } = useOutletContext<{ isDark: boolean }>();
+  const { isDark } = useDashboardTheme();
   const [memoryRows, setMemoryRows] = useState<any[]>([]);
 
   useEffect(() => {
@@ -27,9 +33,7 @@ export function MemoryPage() {
       </section>
       <section className={isDark ? "border border-slate-800 rounded p-3 h-[560px]" : "border border-slate-200 rounded p-3 h-[560px]"}>
         <h2 className="font-medium mb-3">Memory Graph</h2>
-        <Suspense fallback={<div className="opacity-70 text-sm">Loading memory graph…</div>}>
-          <MemoryGraphView records={memoryRows} isDark={isDark} />
-        </Suspense>
+        <MemoryGraphView records={memoryRows} isDark={isDark} />
       </section>
     </div>
   );

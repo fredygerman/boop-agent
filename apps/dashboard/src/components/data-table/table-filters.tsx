@@ -1,3 +1,5 @@
+"use client";
+
 export type SelectFilter = {
   key: string;
   label: string;
@@ -16,7 +18,7 @@ export function TableFilters({
   selects: SelectFilter[];
 }) {
   return (
-    <div className="flex flex-wrap items-end gap-2 mb-3">
+    <div className="mb-4 flex flex-wrap items-end gap-3">
       <label className="text-xs">
         Search
         <input

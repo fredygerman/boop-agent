@@ -1,7 +1,9 @@
+"use client";
+
 import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { parseAsString, useQueryStates } from "nuqs";
-import { DataTable } from "../data-table/data-table.js";
+import { DataTable } from "../data-table/data-table";
 
 type Invoice = {
   id: string;

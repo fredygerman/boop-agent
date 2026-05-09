@@ -1,3 +1,5 @@
+"use client";
+
 import { useMemo, useRef } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 

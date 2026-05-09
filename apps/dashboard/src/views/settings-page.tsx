@@ -1,9 +1,11 @@
+"use client";
+
 import { useEffect, useState } from "react";
-import { useOutletContext } from "react-router-dom";
-import { fetchApi } from "../lib/api.js";
+import { useDashboardTheme } from "../components/dashboard-theme";
+import { fetchApi } from "../lib/api";
 
 export function SettingsPage() {
-  const { isDark } = useOutletContext<{ isDark: boolean }>();
+  const { isDark } = useDashboardTheme();
   const [settings, setSettings] = useState<any>({ model: "", timezone: "", toggles: {} });
 
   async function refresh() {

@@ -1,5 +1,7 @@
+"use client";
+
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { IntegrationLogo } from "../lib/branding.js";
+import { IntegrationLogo } from "../lib/branding";
 
 type AuthMode = "managed" | "byo";
 

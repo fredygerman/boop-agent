@@ -1,3 +1,5 @@
+"use client";
+
 import type { ColumnDef } from "@tanstack/react-table";
 import { flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 
@@ -38,7 +40,7 @@ export function DataTable<TData>({
 
   return (
     <div className={className}>
-      <div className="overflow-x-auto border rounded">
+      <div className="table-shell overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             {table.getHeaderGroups().map((headerGroup) => (
@@ -90,7 +92,7 @@ export function DataTable<TData>({
         </table>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-muted)]">
         <div>
           Page {meta.page} / {meta.totalPages} · {meta.total} total
         </div>

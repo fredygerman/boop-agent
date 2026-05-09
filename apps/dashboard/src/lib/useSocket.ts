@@ -6,6 +6,12 @@ export interface SocketEvent {
   at: number;
 }
 
+function getSocketUrl() {
+  const configured = process.env.NEXT_PUBLIC_API_WS_URL;
+  if (configured) return configured;
+  return "ws://localhost:3456/ws";
+}
+
 export function useSocket(onEvent?: (e: SocketEvent) => void) {
   const [connected, setConnected] = useState(false);
   const handlerRef = useRef(onEvent);
@@ -18,9 +24,7 @@ export function useSocket(onEvent?: (e: SocketEvent) => void) {
 
     function connect() {
       if (cancelled) return;
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${proto}//${location.host}/ws`;
-      ws = new WebSocket(url);
+      ws = new WebSocket(getSocketUrl());
       ws.onopen = () => setConnected(true);
       ws.onclose = () => {
         setConnected(false);
@@ -32,7 +36,7 @@ export function useSocket(onEvent?: (e: SocketEvent) => void) {
           const parsed = JSON.parse(evt.data) as SocketEvent;
           handlerRef.current?.(parsed);
         } catch {
-          /* ignore */
+          /* ignore malformed runtime events */
         }
       };
     }

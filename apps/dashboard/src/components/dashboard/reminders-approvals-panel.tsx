@@ -1,9 +1,11 @@
+"use client";
+
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
-import { DataTable, type TableMeta } from "../data-table/data-table.js";
-import { TableFilters } from "../data-table/table-filters.js";
-import { fetchApi } from "../../lib/api.js";
+import { DataTable, type TableMeta } from "../data-table/data-table";
+import { TableFilters } from "../data-table/table-filters";
+import { fetchApi } from "../../lib/api";
 
 type Reminder = {
   id: string;

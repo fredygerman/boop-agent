@@ -1,12 +1,14 @@
+"use client";
+
 import { useEffect, useState } from "react";
-import { useOutletContext } from "react-router-dom";
-import { fetchApi } from "../lib/api.js";
+import { useDashboardTheme } from "../components/dashboard-theme";
+import { fetchApi } from "../lib/api";
 
 type Agent = { id: string; name: string; task: string; status: string };
 type Message = { id: string; conversationId: string; role: string; content: string };
 
 export function OverviewPage() {
-  const { isDark } = useOutletContext<{ isDark: boolean }>();
+  const { isDark } = useDashboardTheme();
   const [summary, setSummary] = useState<{ latestMessages: Message[]; latestAgents: Agent[] } | null>(null);
 
   async function refresh() {

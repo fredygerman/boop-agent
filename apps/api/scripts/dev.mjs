@@ -53,12 +53,9 @@ const C = {
   reset: "\x1b[0m",
 };
 
-// Vite's http-proxy attaches its own socket error logger that can't be removed
-// via configure(). EPIPE on WS reconnects is harmless — filter it at the
-// stream level so the logs stay readable.
+// The dashboard runs as a standalone Next.js app. Keep the old proxy-noise filters
+// because downstream dev tools can still emit transient reconnect chatter.
 const NOISE_TRIGGERS = [
-  /\[vite\] ws proxy socket error/,
-  /\[vite\] ws proxy error/,
   /Error: write EPIPE/,
   /Error: read ECONNRESET/,
   /AggregateError \[ECONNREFUSED\]/,
@@ -148,7 +145,7 @@ function showBanner(url, stable) {
 ${C.banner}${line}
   Boop is ready — ${headline}
 
-  🐶 Debug dashboard (click me):   ${dashboard}
+  🐶 Ops dashboard (click me):     ${dashboard}
   🌐 Public URL:                   ${url}
   📮 Sendblue webhook (inbound):   ${webhook}
 ${fromLine}${guide}
@@ -166,7 +163,7 @@ ${C.dim}  Install:   brew install ngrok         (macOS)
              or download from https://ngrok.com/download
   Auth:      ngrok config add-authtoken <token>
              (free token at https://dashboard.ngrok.com)
-  Without ngrok you can still use the debug dashboard at http://localhost:5173
+  Without ngrok you can still use the ops dashboard at http://localhost:5173
   — iMessage replies via Sendblue won't work until your server is reachable.${C.reset}
 `);
   }
@@ -189,8 +186,8 @@ const serverChild = run(
 );
 const debugChild = run(
   "debug",
-  "npx",
-  ["vite", "--config", "../dashboard/vite.config.ts"],
+  "pnpm",
+  ["--dir", "../dashboard", "dev"],
   /Local:\s+http/,
 );
 const children = [serverChild, debugChild];
@@ -280,10 +277,10 @@ Promise.all([
 ${C.banner}${line}
   Boop is running locally.
 
-  🐶 Debug dashboard:   http://localhost:5173
+  🐶 Ops dashboard:     http://localhost:5173
 
   ⚠ No public tunnel configured. iMessage won't work until you expose
-    the server. Use the Chat tab in the dashboard to test for now.
+    the server. Use the local dashboard and API routes to test for now.
 ${line}${C.reset}
 `);
     }
