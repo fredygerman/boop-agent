@@ -39,11 +39,25 @@ export function TrustedActionsPage({ initialData, initialFilters }: {
     trustedPage: parseAsInteger.withDefault(initialFilters.trustedPage),
     trustedPageSize: parseAsInteger.withDefault(initialFilters.trustedPageSize),
     trustedSearch: parseAsString.withDefault(initialFilters.trustedSearch),
+    trustedActionType: parseAsString.withDefault(initialFilters.trustedActionType),
     trustedOrder: parseAsString.withDefault(initialFilters.trustedOrder),
   }, { history: "push", shallow: false });
 
+  function renderActionLabel(actionType: string) {
+    if (actionType === "home_assistant_service") return "Home Assistant action";
+    return actionType.replaceAll("_", " ");
+  }
+
   const columns = useMemo<ColumnDef<TrustedAction>[]>(() => [
-    { header: "Action", cell: ({ row }) => row.original.actionType },
+    {
+      header: "Action",
+      cell: ({ row }) => (
+        <div>
+          <p className="font-semibold">{renderActionLabel(row.original.actionType)}</p>
+          <p className="text-xs text-[var(--color-muted)]">{row.original.actionType}</p>
+        </div>
+      ),
+    },
     { header: "Category", cell: ({ row }) => row.original.category || "-" },
     { header: "Resource", cell: ({ row }) => row.original.resourceType || "-" },
     { header: "Scope", cell: ({ row }) => <code className="text-xs">{JSON.stringify(row.original.scope)}</code> },
@@ -81,7 +95,18 @@ export function TrustedActionsPage({ initialData, initialFilters }: {
         <TableFilters
           search={query.trustedSearch}
           onSearchChange={(value) => void setQuery({ trustedSearch: value, trustedPage: 1 })}
-          selects={[]}
+          selects={[
+            {
+              key: "trustedActionType",
+              label: "Type",
+              value: query.trustedActionType,
+              options: [
+                { label: "All", value: "" },
+                { label: "Home Assistant", value: "home_assistant_service" },
+              ],
+              onChange: (value) => void setQuery({ trustedActionType: value, trustedPage: 1 }),
+            },
+          ]}
         />
         <DataTable
           columns={columns}

@@ -56,6 +56,12 @@ vi.mock("./store.js", () => {
     getEngagement: vi.fn(async () => ({ id: "engagement_1", userId: "user_1", title: "Laptop sale", currency: "TZS" })),
     getEngagementDetail: vi.fn(async () => ({ engagement: { id: "engagement_1", title: "Laptop sale" }, participants: [], ledger: [], summary: { remainingBalance: "0.00" }, audit: [] })),
     getEngagementSummary: vi.fn(async () => ({ engagementId: "engagement_1", currency: "TZS", grossIncome: "0.00", expenses: "0.00", userProfit: "0.00", payables: "0.00", payablesPaid: "0.00", receivables: "0.00", receivablesReceived: "0.00", refunds: "0.00", adjustments: "0.00", remainingBalance: "0.00", netPosition: "0.00" })),
+    getHomeAssistantSettings: vi.fn(async () => ({ userId: "user_owner", baseUrl: "http://ha.local:8123", tokenConfigured: true, enabled: true, lastCheckAt: null, lastCheckOk: null, lastCheckMessage: null })),
+    upsertHomeAssistantSettings: vi.fn(async () => ({ userId: "user_owner", baseUrl: "http://ha.local:8123", tokenConfigured: true, enabled: true, lastCheckAt: null, lastCheckOk: null, lastCheckMessage: null })),
+    testAndPersistHomeAssistantConnection: vi.fn(async () => ({ ok: true, message: "Connected", checkedAt: new Date().toISOString() })),
+    getHomeAssistantOverview: vi.fn(async () => ({ settings: { userId: "user_owner", baseUrl: "http://ha.local:8123", tokenConfigured: true, enabled: true }, rooms: [], entities: page, scenes: page })),
+    classifyHomeAssistantActionRisk: vi.fn(() => "low"),
+    executeHomeAssistantService: vi.fn(async () => ({ ok: true })),
     getSettings: vi.fn(async () => ({})),
     hybridRecallMemories: vi.fn(async () => []),
     listApprovalsPage: vi.fn(async () => page),
@@ -81,6 +87,13 @@ vi.mock("./store.js", () => {
     listPaymentRemindersPage: vi.fn(async () => page),
     listConversationsPage: vi.fn(async () => page),
     listConversationMessagesPage: vi.fn(async () => page),
+    listTasksPage: vi.fn(async () => page),
+    createTask: vi.fn(async () => ({ id: "task_1", title: "Task" })),
+    updateTask: vi.fn(async () => ({ id: "task_1", title: "Task" })),
+    archiveTask: vi.fn(async () => ({ id: "task_1", title: "Task", status: "archived" })),
+    listTrustedActionsPage: vi.fn(async () => page),
+    revokeTrustedAction: vi.fn(async () => ({ id: "trust_1", revoked: true })),
+    upsertTrustedActionForProposal: vi.fn(async () => ({ id: "trust_1" })),
     createGeneralReminder: vi.fn(async () => ({ id: "rem_1" })),
     updateGeneralReminder: vi.fn(async () => ({ id: "rem_1" })),
     listUnifiedRemindersPage: vi.fn(async () => page),
@@ -323,5 +336,32 @@ describe("API contract envelopes", () => {
     expect(approveRes.status).toBe(200);
     expect(approveBody.ok).toBe(true);
     expect(approveBody.data.status).toBe("executed");
+  });
+
+  it("routes high-risk home assistant actions to proposals and low-risk actions to direct execution", async () => {
+    vi.mocked(store.classifyHomeAssistantActionRisk).mockReturnValueOnce("high");
+    vi.mocked(store.createActionProposal).mockResolvedValueOnce({ id: "proposal_ha_1", status: "pending" } as any);
+    const highRes = await fetch(`${baseUrl}/api/home-assistant/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "lock", service: "unlock", entityId: "lock.front_door" }),
+    });
+    const highBody = await highRes.json();
+    expect(highRes.status).toBe(202);
+    expect(highBody.ok).toBe(true);
+    expect(highBody.data.executed).toBe(false);
+    expect(highBody.data.proposalId).toBe("proposal_ha_1");
+
+    vi.mocked(store.classifyHomeAssistantActionRisk).mockReturnValueOnce("low");
+    vi.mocked(store.executeHomeAssistantService).mockResolvedValueOnce({ success: true } as any);
+    const lowRes = await fetch(`${baseUrl}/api/home-assistant/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "light", service: "turn_on", entityId: "light.kitchen" }),
+    });
+    const lowBody = await lowRes.json();
+    expect(lowRes.status).toBe(200);
+    expect(lowBody.ok).toBe(true);
+    expect(lowBody.data.executed).toBe(true);
   });
 });

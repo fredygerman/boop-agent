@@ -14,6 +14,7 @@ export default async function Page({ searchParams }: PageProps) {
     page: filters.trustedPage,
     pageSize: filters.trustedPageSize,
     search: filters.trustedSearch,
+    actionType: filters.trustedActionType,
     order: filters.trustedOrder,
   });
 

@@ -32,3 +32,4 @@ export * from "./pushSubscriptions";
 export * from "./dailyExpenseNotes";
 export * from "./tasks";
 export * from "./trustedActions";
+export * from "./homeAssistantSettings";

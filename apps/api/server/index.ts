@@ -41,6 +41,12 @@ import {
   archiveTask,
   listTrustedActionsPage,
   revokeTrustedAction,
+  getHomeAssistantSettings,
+  upsertHomeAssistantSettings,
+  testAndPersistHomeAssistantConnection,
+  getHomeAssistantOverview,
+  classifyHomeAssistantActionRisk,
+  executeHomeAssistantService,
   getSettings,
   hybridRecallMemories,
   listApprovalsPage,
@@ -297,6 +303,144 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
       await setSetting("toggle.memoryWriteEnabled", String(Boolean(body.toggles.memoryWriteEnabled)));
     }
     res.json(ok({ saved: true }));
+  });
+
+  app.get("/api/home-assistant/settings", async (_req, res) => {
+    const settings = await getHomeAssistantSettings("user_owner");
+    res.json(ok(settings ?? {
+      userId: "user_owner",
+      baseUrl: "",
+      tokenConfigured: false,
+      enabled: false,
+      lastCheckAt: null,
+      lastCheckOk: null,
+      lastCheckMessage: null,
+    }));
+  });
+
+  app.put("/api/home-assistant/settings", async (req, res) => {
+    const baseUrl = String(req.body?.baseUrl ?? "").trim();
+    if (!baseUrl) {
+      res.status(400).json(err("VALIDATION_ERROR", "baseUrl is required"));
+      return;
+    }
+    const token = req.body?.accessToken !== undefined ? String(req.body.accessToken) : undefined;
+    const row = await upsertHomeAssistantSettings({
+      userId: "user_owner",
+      baseUrl,
+      accessToken: token,
+      enabled: req.body?.enabled === undefined ? undefined : Boolean(req.body.enabled),
+    });
+    res.json(ok(row));
+  });
+
+  app.post("/api/home-assistant/test-connection", async (_req, res) => {
+    try {
+      const result = await testAndPersistHomeAssistantConnection("user_owner");
+      if (!result.ok) {
+        res.status(400).json(err("INTEGRATION_ERROR", result.message));
+        return;
+      }
+      res.json(ok(result));
+    } catch (error) {
+      res.status(400).json(err("INTEGRATION_ERROR", error instanceof Error ? error.message : "connection test failed"));
+    }
+  });
+
+  app.get("/api/home-assistant/overview", async (req, res) => {
+    const q = parseListQuery(req);
+    const scenesQ = parseScopedListQuery(req, "scenes");
+    try {
+      const data = await getHomeAssistantOverview({
+        userId: "user_owner",
+        search: q.search,
+        room: req.query.room ? String(req.query.room) : undefined,
+        domain: req.query.domain ? String(req.query.domain) : undefined,
+        state: req.query.state ? String(req.query.state) : undefined,
+        page: q.page,
+        pageSize: q.pageSize,
+        scenesPage: scenesQ.page,
+        scenesPageSize: scenesQ.pageSize,
+      });
+      res.json(ok(data));
+    } catch (error) {
+      res.status(400).json(err("INTEGRATION_ERROR", error instanceof Error ? error.message : "home assistant overview failed"));
+    }
+  });
+
+  app.post("/api/home-assistant/actions", async (req, res) => {
+    const domain = String(req.body?.domain ?? "").trim().toLowerCase();
+    const service = String(req.body?.service ?? "").trim().toLowerCase();
+    const entityId = req.body?.entityId ? String(req.body.entityId) : undefined;
+    if (!domain || !service) {
+      res.status(400).json(err("VALIDATION_ERROR", "domain and service are required"));
+      return;
+    }
+    const risk = classifyHomeAssistantActionRisk({ domain, service, entityId });
+    if (risk === "high" || risk === "critical") {
+      const proposal = await createActionProposal({
+        conversationId: req.body?.conversationId ? String(req.body.conversationId) : "web:user_owner",
+        userId: "user_owner",
+        category: "home_assistant",
+        actionType: "home_assistant_service",
+        resourceType: "home_assistant_entity",
+        resourceId: entityId ?? null,
+        title: `Home Assistant: ${service.replaceAll("_", " ")} ${entityId ?? domain}`,
+        summary: `Review before running ${domain}.${service}${entityId ? ` on ${entityId}` : ""}.`,
+        payload: {
+          domain,
+          service,
+          entityId,
+          data: req.body?.data && typeof req.body.data === "object" ? req.body.data : {},
+        },
+        after: { domain, service, entityId },
+        riskLevel: risk,
+      });
+      res.status(202).json(ok({ executed: false, risk, proposalId: proposal.id, result: proposal }));
+      return;
+    }
+    try {
+      const result = await executeHomeAssistantService({
+        userId: "user_owner",
+        domain,
+        service,
+        entityId,
+        data: req.body?.data && typeof req.body.data === "object" ? req.body.data as Record<string, unknown> : undefined,
+      });
+      res.json(ok({ executed: true, risk, result }));
+    } catch (error) {
+      res.status(400).json(err("INTEGRATION_ERROR", error instanceof Error ? error.message : "home assistant action failed"));
+    }
+  });
+
+  app.post("/api/home-assistant/scenes/:id/activate", async (req, res) => {
+    const domain = "scene";
+    const service = "turn_on";
+    const entityId = req.params.id;
+    const risk = classifyHomeAssistantActionRisk({ domain, service, entityId });
+    if (risk === "high" || risk === "critical") {
+      const proposal = await createActionProposal({
+        conversationId: req.body?.conversationId ? String(req.body.conversationId) : "web:user_owner",
+        userId: "user_owner",
+        category: "home_assistant",
+        actionType: "home_assistant_service",
+        resourceType: "home_assistant_entity",
+        resourceId: entityId,
+        title: `Home Assistant: activate scene ${entityId}`,
+        summary: `Review before activating ${entityId}.`,
+        payload: { domain, service, entityId, data: {} },
+        after: { domain, service, entityId },
+        riskLevel: risk,
+      });
+      res.status(202).json(ok({ executed: false, risk, proposalId: proposal.id, result: proposal }));
+      return;
+    }
+    try {
+      const result = await executeHomeAssistantService({ userId: "user_owner", domain, service, entityId });
+      res.json(ok({ executed: true, risk, result }));
+    } catch (error) {
+      res.status(400).json(err("INTEGRATION_ERROR", error instanceof Error ? error.message : "home assistant scene activation failed"));
+    }
   });
 
   app.get("/api/memory", async (req, res) => {

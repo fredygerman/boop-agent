@@ -370,6 +370,54 @@ export interface TrustedActionRuleDTO {
   updatedAt: string;
 }
 
+export interface HomeAssistantSettingsDTO {
+  userId: string;
+  baseUrl: string;
+  tokenConfigured: boolean;
+  enabled: boolean;
+  lastCheckAt?: string | null;
+  lastCheckOk?: boolean | null;
+  lastCheckMessage?: string | null;
+}
+
+export interface HomeAssistantConnectionTestDTO {
+  ok: boolean;
+  message: string;
+  checkedAt: string;
+}
+
+export interface HomeAssistantRoomDTO {
+  id: string;
+  name: string;
+  entityCount: number;
+}
+
+export interface HomeAssistantEntityDTO {
+  entityId: string;
+  domain: string;
+  name: string;
+  room: string;
+  state: string;
+  available: boolean;
+  attributes: Record<string, unknown>;
+}
+
+export interface HomeAssistantSceneDTO {
+  entityId: string;
+  name: string;
+  room: string;
+  state: string;
+}
+
+export type HomeAssistantActionRisk = "low" | "medium" | "high" | "critical";
+
+export interface HomeAssistantActionResultDTO {
+  executed: boolean;
+  risk: HomeAssistantActionRisk;
+  proposalId?: string;
+  result?: Record<string, unknown>;
+}
+
 export type ActionProposalStatus = "pending" | "approved" | "declined" | "executed" | "failed" | "expired" | "stale";
 
 export type ActionRiskLevel = "low" | "medium" | "high" | "critical";

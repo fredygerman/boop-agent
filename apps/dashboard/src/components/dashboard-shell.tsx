@@ -20,7 +20,7 @@ const navItems: NavItem[] = [
   { label: "Tasks", href: "/tasks", description: "Dashboard-owned work queue" },
   { label: "Trusted actions", href: "/trusted-actions", description: "No-confirmation rules" },
   { label: "Automations", href: "/automations", description: "Tasks and runs" },
-  { label: "Home Assistant", href: "/home-assistant", description: "Home module placeholder" },
+  { label: "Home Assistant", href: "/home-assistant", description: "Connection, devices, scenes" },
   { label: "Events", href: "/events", description: "Runtime timeline" },
   { label: "Memory", href: "/memory", description: "Recall graph" },
   { label: "Connections", href: "/connections", description: "Tool integrations" },

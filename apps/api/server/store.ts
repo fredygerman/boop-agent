@@ -38,6 +38,7 @@ import {
   dailyExpenseNotes,
   tasks,
   trustedActions,
+  homeAssistantSettings,
 } from "@boop/db";
 import { embed } from "./embeddings.js";
 import { computeNextRunAt } from "./schedule.js";
@@ -59,7 +60,14 @@ import type {
   TaskPriority,
   TaskStatus,
   TrustedActionRuleDTO,
+  HomeAssistantConnectionTestDTO,
+  HomeAssistantEntityDTO,
+  HomeAssistantRoomDTO,
+  HomeAssistantSceneDTO,
+  HomeAssistantSettingsDTO,
+  HomeAssistantActionRisk,
 } from "@boop/types";
+import { callHomeAssistantService, fetchHomeAssistantStates, testHomeAssistantConnection } from "./home-assistant.js";
 
 function id(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -132,7 +140,7 @@ function serializeTrustedAction(row: typeof trustedActions.$inferSelect): Truste
 }
 
 function normalizeProposalPayloadScope(payload: Record<string, unknown>) {
-  const allow = ["type", "category", "paymentMethod", "counterparty", "resourceId", "id", "kind", "tool", "summary", "title"];
+  const allow = ["type", "category", "paymentMethod", "counterparty", "resourceId", "id", "kind", "tool", "summary", "title", "domain", "service", "entityId", "sceneEntityId"];
   const scoped = Object.fromEntries(
     Object.entries(payload).filter(([key, value]) => allow.includes(key) && value !== undefined && value !== null && value !== ""),
   );
@@ -154,6 +162,58 @@ function trustedSignatureForProposal(input: {
   };
   const signature = JSON.stringify(signaturePayload);
   return { signature, scope };
+}
+
+function serializeHomeAssistantSettings(row: typeof homeAssistantSettings.$inferSelect): HomeAssistantSettingsDTO {
+  return {
+    userId: row.userId,
+    baseUrl: row.baseUrl,
+    tokenConfigured: Boolean(row.accessToken),
+    enabled: row.enabled === 1,
+    lastCheckAt: row.lastCheckAt?.toISOString() ?? null,
+    lastCheckOk: row.lastCheckOk === null ? null : row.lastCheckOk === 1,
+    lastCheckMessage: row.lastCheckMessage ?? null,
+  };
+}
+
+function resolveEntityRoom(entity: { entity_id: string; attributes?: Record<string, unknown> }) {
+  const attrs = entity.attributes ?? {};
+  const room = attrs.room ?? attrs.area ?? attrs.area_name ?? attrs.location;
+  if (typeof room === "string" && room.trim()) return room.trim();
+  return "Unassigned";
+}
+
+function resolveEntityName(entity: { entity_id: string; attributes?: Record<string, unknown> }) {
+  const attrs = entity.attributes ?? {};
+  const friendly = attrs.friendly_name;
+  if (typeof friendly === "string" && friendly.trim()) return friendly.trim();
+  return entity.entity_id;
+}
+
+function normalizeHomeAssistantEntities(rows: Array<{ entity_id: string; state: string; attributes?: Record<string, unknown> }>): HomeAssistantEntityDTO[] {
+  return rows.map((row) => {
+    const [domain = "unknown"] = row.entity_id.split(".");
+    return {
+      entityId: row.entity_id,
+      domain,
+      name: resolveEntityName(row),
+      room: resolveEntityRoom(row),
+      state: row.state,
+      available: row.state !== "unavailable",
+      attributes: row.attributes ?? {},
+    };
+  });
+}
+
+export function classifyHomeAssistantActionRisk(input: { domain: string; service: string; entityId?: string }): HomeAssistantActionRisk {
+  const domain = input.domain.toLowerCase();
+  const service = input.service.toLowerCase();
+  const entity = (input.entityId ?? "").toLowerCase();
+  if (domain === "alarm_control_panel" || domain === "security_system") return "critical";
+  if (domain === "lock" && /(unlock|open)/.test(service)) return "high";
+  if ((domain === "cover" || entity.startsWith("cover.garage")) && /(open|unlock)/.test(service)) return "high";
+  if (domain === "climate" || /(temperature|set_hvac_mode|set_preset_mode)/.test(service)) return "medium";
+  return "low";
 }
 
 function serializeMessage(row: typeof messages.$inferSelect): ChatMessageDTO {
@@ -2515,6 +2575,149 @@ export async function revokeTrustedAction(input: { id: string; userId: string })
   return { id: input.id, revoked: true };
 }
 
+export async function getHomeAssistantSettings(userId: string) {
+  const rows = await db.select().from(homeAssistantSettings).where(eq(homeAssistantSettings.userId, userId)).limit(1);
+  return rows[0] ? serializeHomeAssistantSettings(rows[0]) : null;
+}
+
+export async function getHomeAssistantSettingsRaw(userId: string) {
+  const rows = await db.select().from(homeAssistantSettings).where(eq(homeAssistantSettings.userId, userId)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function upsertHomeAssistantSettings(input: { userId: string; baseUrl: string; accessToken?: string; enabled?: boolean }) {
+  const existing = await getHomeAssistantSettingsRaw(input.userId);
+  if (!existing) {
+    const rowId = id("ha");
+    await db.insert(homeAssistantSettings).values({
+      id: rowId,
+      userId: input.userId,
+      baseUrl: input.baseUrl.trim(),
+      accessToken: input.accessToken?.trim() || "",
+      enabled: input.enabled === false ? 0 : 1,
+    });
+    const rows = await db.select().from(homeAssistantSettings).where(eq(homeAssistantSettings.id, rowId)).limit(1);
+    return serializeHomeAssistantSettings(rows[0]);
+  }
+  const nextToken = input.accessToken === undefined ? existing.accessToken : input.accessToken.trim();
+  await db.update(homeAssistantSettings).set({
+    baseUrl: input.baseUrl.trim(),
+    accessToken: nextToken,
+    enabled: input.enabled === undefined ? existing.enabled : (input.enabled ? 1 : 0),
+    updatedAt: new Date(),
+  }).where(eq(homeAssistantSettings.id, existing.id));
+  const updated = await db.select().from(homeAssistantSettings).where(eq(homeAssistantSettings.id, existing.id)).limit(1);
+  return serializeHomeAssistantSettings(updated[0]);
+}
+
+export async function testAndPersistHomeAssistantConnection(userId: string): Promise<HomeAssistantConnectionTestDTO> {
+  const settings = await getHomeAssistantSettingsRaw(userId);
+  if (!settings || !settings.baseUrl || !settings.accessToken) {
+    throw new Error("Home Assistant is not configured yet");
+  }
+  const checkedAt = new Date();
+  try {
+    const result = await testHomeAssistantConnection({ baseUrl: settings.baseUrl, token: settings.accessToken });
+    await db.update(homeAssistantSettings).set({
+      lastCheckAt: checkedAt,
+      lastCheckOk: 1,
+      lastCheckMessage: result.message,
+      updatedAt: checkedAt,
+    }).where(eq(homeAssistantSettings.id, settings.id));
+    return { ok: true, message: result.message, checkedAt: checkedAt.toISOString() };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "connection failed";
+    await db.update(homeAssistantSettings).set({
+      lastCheckAt: checkedAt,
+      lastCheckOk: 0,
+      lastCheckMessage: message,
+      updatedAt: checkedAt,
+    }).where(eq(homeAssistantSettings.id, settings.id));
+    return { ok: false, message, checkedAt: checkedAt.toISOString() };
+  }
+}
+
+export async function getHomeAssistantOverview(input: {
+  userId: string;
+  search?: string;
+  room?: string;
+  domain?: string;
+  state?: string;
+  page?: number;
+  pageSize?: number;
+  scenesPage?: number;
+  scenesPageSize?: number;
+}) {
+  const settings = await getHomeAssistantSettingsRaw(input.userId);
+  if (!settings || !settings.enabled || !settings.baseUrl || !settings.accessToken) {
+    throw new Error("Home Assistant is not configured or enabled");
+  }
+  const states = await fetchHomeAssistantStates({ baseUrl: settings.baseUrl, token: settings.accessToken });
+  const entities = normalizeHomeAssistantEntities(states);
+  const scenes = entities.filter((item) => item.domain === "scene").map<HomeAssistantSceneDTO>((item) => ({
+    entityId: item.entityId,
+    name: item.name,
+    room: item.room,
+    state: item.state,
+  }));
+  const roomMap = new Map<string, number>();
+  for (const entity of entities) roomMap.set(entity.room, (roomMap.get(entity.room) ?? 0) + 1);
+  const rooms: HomeAssistantRoomDTO[] = [...roomMap.entries()].map(([name, entityCount]) => ({
+    id: name.toLowerCase().replace(/\s+/g, "_"),
+    name,
+    entityCount,
+  })).sort((a, b) => a.name.localeCompare(b.name));
+
+  const filteredEntities = entities.filter((item) => {
+    if (input.search) {
+      const q = input.search.toLowerCase();
+      if (!item.entityId.toLowerCase().includes(q) && !item.name.toLowerCase().includes(q)) return false;
+    }
+    if (input.room && item.room !== input.room) return false;
+    if (input.domain && item.domain !== input.domain) return false;
+    if (input.state && item.state !== input.state) return false;
+    return true;
+  });
+  const entityPage = normalizePage({ page: input.page, pageSize: input.pageSize });
+  const scenePage = normalizePage({ page: input.scenesPage, pageSize: input.scenesPageSize });
+  return {
+    settings: serializeHomeAssistantSettings(settings),
+    rooms,
+    entities: {
+      data: filteredEntities.slice(entityPage.offset, entityPage.offset + entityPage.pageSize),
+      meta: buildPageMeta(entityPage.page, entityPage.pageSize, filteredEntities.length),
+    },
+    scenes: {
+      data: scenes.slice(scenePage.offset, scenePage.offset + scenePage.pageSize),
+      meta: buildPageMeta(scenePage.page, scenePage.pageSize, scenes.length),
+    },
+  };
+}
+
+export async function executeHomeAssistantService(input: {
+  userId: string;
+  domain: string;
+  service: string;
+  entityId?: string;
+  data?: Record<string, unknown>;
+}) {
+  const settings = await getHomeAssistantSettingsRaw(input.userId);
+  if (!settings || !settings.enabled || !settings.baseUrl || !settings.accessToken) {
+    throw new Error("Home Assistant is not configured or enabled");
+  }
+  const payload = {
+    ...(input.data ?? {}),
+    ...(input.entityId ? { entity_id: input.entityId } : {}),
+  };
+  return callHomeAssistantService({
+    baseUrl: settings.baseUrl,
+    token: settings.accessToken,
+    domain: input.domain,
+    service: input.service,
+    data: payload,
+  });
+}
+
 export async function createActionProposal(input: {
   conversationId: string;
   turnId?: string;
@@ -2557,7 +2760,8 @@ export async function createActionProposal(input: {
     resourceType: proposal.resourceType,
     payload: proposal.payload,
   });
-  if (trusted) {
+  const canAutoExecuteTrusted = !(proposal.category === "home_assistant" && ["high", "critical"].includes(proposal.riskLevel));
+  if (trusted && canAutoExecuteTrusted) {
     const approved = await approveActionProposal({
       proposalId: proposal.id,
       actor: "trusted-rule",
@@ -2946,6 +3150,29 @@ async function executeActionProposal(proposal: typeof actionProposals.$inferSele
     return { executed: true, resourceType: "deal", resourceId: row.id, result: row };
   }
 
+  if (proposal.actionType === "home_assistant_service") {
+    const domain = stringFromPayload(payload, "domain");
+    const service = stringFromPayload(payload, "service");
+    if (!domain || !service) throw new Error("home assistant proposal requires domain and service");
+    const entityId = stringFromPayload(payload, "entityId");
+    const data = payload.data && typeof payload.data === "object" && !Array.isArray(payload.data)
+      ? payload.data as Record<string, unknown>
+      : {};
+    const result = await executeHomeAssistantService({
+      userId: proposal.userId ?? "user_owner",
+      domain,
+      service,
+      entityId,
+      data,
+    });
+    return {
+      executed: true,
+      resourceType: "home_assistant_entity",
+      resourceId: entityId ?? proposal.resourceId,
+      result: { domain, service, entityId, result },
+    };
+  }
+
   return {
     executed: false,
     resourceType: proposal.resourceType,
@@ -2969,7 +3196,9 @@ export async function approveActionProposal(input: { proposalId: string; actor: 
   }
 
   try {
-    const execution = await executeActionProposal(proposal, input.actor, { allowHighRisk: Boolean(input.alwaysAllow) });
+    const execution = await executeActionProposal(proposal, input.actor, {
+      allowHighRisk: Boolean(input.alwaysAllow || ["high", "critical"].includes(proposal.riskLevel)),
+    });
     const status = execution.executed ? "executed" : "approved";
     await db
       .update(actionProposals)
@@ -2990,7 +3219,8 @@ export async function approveActionProposal(input: { proposalId: string; actor: 
       entityId: proposal.id,
       metadata: { actionType: proposal.actionType, resourceType: execution.resourceType, resourceId: execution.resourceId },
     });
-    if (input.alwaysAllow && proposal.userId) {
+    const canPersistTrusted = !(proposal.category === "home_assistant" && ["high", "critical"].includes(proposal.riskLevel));
+    if (input.alwaysAllow && proposal.userId && canPersistTrusted) {
       await upsertTrustedActionForProposal({ proposal: serializeProposal(proposal), userId: proposal.userId });
     }
     await saveConversationEvent({
