@@ -12,11 +12,15 @@ type NavItem = {
 };
 
 const navItems: NavItem[] = [
-  { label: "Overview", href: "/", description: "Live agent pulse" },
-  { label: "Finance", href: "/finance", description: "Clients, invoices, ledgers" },
+  { label: "Overview", href: "/", description: "Personal command center" },
+  { label: "Daily expenses", href: "/finance", description: "Simple spending tracker" },
+  { label: "Advanced finance", href: "/legacy-finance", description: "Legacy business finance access" },
   { label: "Reports", href: "/reports", description: "Aging and delivery" },
   { label: "Reminders", href: "/reminders", description: "Schedules and approvals" },
+  { label: "Tasks", href: "/tasks", description: "Dashboard-owned work queue" },
+  { label: "Trusted actions", href: "/trusted-actions", description: "No-confirmation rules" },
   { label: "Automations", href: "/automations", description: "Tasks and runs" },
+  { label: "Home Assistant", href: "/home-assistant", description: "Home module placeholder" },
   { label: "Events", href: "/events", description: "Runtime timeline" },
   { label: "Memory", href: "/memory", description: "Recall graph" },
   { label: "Connections", href: "/connections", description: "Tool integrations" },

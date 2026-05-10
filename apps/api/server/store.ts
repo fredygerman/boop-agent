@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lt, lte, or, sql } from "drizzle-orm";
 import { db } from "@boop/db";
 import {
   agentLogs,
@@ -35,6 +35,9 @@ import {
   accounts,
   usageRecords,
   conversationEvents,
+  dailyExpenseNotes,
+  tasks,
+  trustedActions,
 } from "@boop/db";
 import { embed } from "./embeddings.js";
 import { computeNextRunAt } from "./schedule.js";
@@ -52,6 +55,10 @@ import type {
   EngagementParticipantDTO,
   EngagementSummaryDTO,
   ToolEventDTO,
+  TaskDTO,
+  TaskPriority,
+  TaskStatus,
+  TrustedActionRuleDTO,
 } from "@boop/types";
 
 function id(prefix: string): string {
@@ -91,6 +98,62 @@ function serializeProposal(row: typeof actionProposals.$inferSelect): ActionProp
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
+}
+
+function serializeTask(row: typeof tasks.$inferSelect): TaskDTO {
+  return {
+    id: row.id,
+    userId: row.userId,
+    title: row.title,
+    notes: row.notes,
+    status: row.status as TaskStatus,
+    priority: row.priority as TaskPriority,
+    dueDate: row.dueDate?.toISOString() ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function serializeTrustedAction(row: typeof trustedActions.$inferSelect): TrustedActionRuleDTO {
+  return {
+    id: row.id,
+    userId: row.userId,
+    actionType: row.actionType,
+    resourceType: row.resourceType,
+    category: row.category,
+    signature: row.signature,
+    scope: parseJsonObject(row.scope) ?? {},
+    isActive: row.isActive === "true",
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function normalizeProposalPayloadScope(payload: Record<string, unknown>) {
+  const allow = ["type", "category", "paymentMethod", "counterparty", "resourceId", "id", "kind", "tool", "summary", "title"];
+  const scoped = Object.fromEntries(
+    Object.entries(payload).filter(([key, value]) => allow.includes(key) && value !== undefined && value !== null && value !== ""),
+  );
+  return scoped;
+}
+
+function trustedSignatureForProposal(input: {
+  actionType: string;
+  category?: string | null;
+  resourceType?: string | null;
+  payload: Record<string, unknown>;
+}) {
+  const scope = normalizeProposalPayloadScope(input.payload);
+  const signaturePayload = {
+    actionType: input.actionType,
+    category: input.category ?? null,
+    resourceType: input.resourceType ?? null,
+    scope,
+  };
+  const signature = JSON.stringify(signaturePayload);
+  return { signature, scope };
 }
 
 function serializeMessage(row: typeof messages.$inferSelect): ChatMessageDTO {
@@ -1731,6 +1794,301 @@ export async function createTransaction(input: {
   return rows[0];
 }
 
+export async function updateTransaction(input: {
+  id: string;
+  amount?: number;
+  currency?: string;
+  category?: string;
+  counterparty?: string;
+  description?: string;
+  paymentMethod?: string;
+  occurredAt?: string;
+}) {
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  if (input.amount !== undefined) patch.amount = String(input.amount);
+  if (input.currency !== undefined) patch.currency = input.currency.toUpperCase();
+  if (input.category !== undefined) patch.category = input.category;
+  if (input.counterparty !== undefined) patch.counterparty = input.counterparty;
+  if (input.description !== undefined) patch.description = input.description;
+  if (input.paymentMethod !== undefined) patch.paymentMethod = input.paymentMethod;
+  if (input.occurredAt !== undefined) patch.occurredAt = new Date(input.occurredAt);
+
+  await db.update(transactions).set(patch).where(eq(transactions.id, input.id));
+  const rows = await db.select().from(transactions).where(eq(transactions.id, input.id)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function ignoreTransaction(id: string) {
+  await db
+    .update(transactions)
+    .set({ status: "ignored", updatedAt: new Date() })
+    .where(eq(transactions.id, id));
+  const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+  return rows[0] ?? null;
+}
+
+function startOfLocalDay(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function startOfLocalWeek(date: Date) {
+  const day = startOfLocalDay(date);
+  const mondayOffset = (day.getDay() + 6) % 7;
+  day.setDate(day.getDate() - mondayOffset);
+  return day;
+}
+
+function parseDateOnly(value: string) {
+  const [year, month, day] = value.split("-").map((part) => Number(part));
+  if (!year || !month || !day) return null;
+  return new Date(year, month - 1, day);
+}
+
+function formatDateOnly(value: Date) {
+  const y = value.getFullYear();
+  const m = String(value.getMonth() + 1).padStart(2, "0");
+  const d = String(value.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+type FinanceRange = "today" | "yesterday" | "week" | "custom";
+
+function getFinanceBounds(input: {
+  now: Date;
+  range?: FinanceRange;
+  date?: string;
+  from?: string;
+  to?: string;
+}) {
+  const nowDayStart = startOfLocalDay(input.now);
+  const todayStart = nowDayStart;
+  const todayEnd = new Date(todayStart);
+  todayEnd.setDate(todayEnd.getDate() + 1);
+  const weekStart = startOfLocalWeek(input.now);
+
+  const range = input.range ?? "today";
+  if (range === "yesterday") {
+    const start = new Date(todayStart);
+    start.setDate(start.getDate() - 1);
+    return { from: start, to: todayStart };
+  }
+  if (range === "week") {
+    return { from: weekStart, to: todayEnd };
+  }
+  if (range === "custom") {
+    if (input.date) {
+      const parsed = parseDateOnly(input.date);
+      if (parsed) {
+        const end = new Date(parsed);
+        end.setDate(end.getDate() + 1);
+        return { from: parsed, to: end };
+      }
+    }
+    if (input.from || input.to) {
+      const from = input.from ? parseDateOnly(input.from) : null;
+      const to = input.to ? parseDateOnly(input.to) : null;
+      if (from && to) {
+        const end = new Date(to);
+        end.setDate(end.getDate() + 1);
+        return { from, to: end };
+      }
+      if (from) {
+        const end = new Date(from);
+        end.setDate(end.getDate() + 1);
+        return { from, to: end };
+      }
+      if (to) {
+        const end = new Date(to);
+        end.setDate(end.getDate() + 1);
+        const start = new Date(to);
+        return { from: start, to: end };
+      }
+    }
+  }
+  return { from: todayStart, to: todayEnd };
+}
+
+export async function getSimpleFinanceOverview(input: {
+  userId?: string;
+  now?: Date;
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  sortBy?: string;
+  order?: "asc" | "desc";
+  range?: FinanceRange;
+  date?: string;
+  from?: string;
+  to?: string;
+  category?: string;
+  paymentMethod?: string;
+} = {}) {
+  const now = input.now ?? new Date();
+  const { from, to } = getFinanceBounds({
+    now,
+    range: input.range,
+    date: input.date,
+    from: input.from,
+    to: input.to,
+  });
+  const todayStart = startOfLocalDay(now);
+  const tomorrowStart = new Date(todayStart);
+  tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+  const weekStart = startOfLocalWeek(now);
+  const basePredicates: any[] = [
+    eq(transactions.type, "expense"),
+    eq(transactions.status, "posted"),
+    ...(input.userId ? [eq(transactions.userId, input.userId)] : []),
+  ];
+  if (input.search) {
+    basePredicates.push(
+      or(
+        ilike(transactions.description, `%${input.search}%`),
+        ilike(transactions.counterparty, `%${input.search}%`),
+        ilike(transactions.category, `%${input.search}%`),
+        ilike(transactions.paymentMethod, `%${input.search}%`),
+      ),
+    );
+  }
+  if (input.category) basePredicates.push(eq(transactions.category, input.category));
+  if (input.paymentMethod) basePredicates.push(eq(transactions.paymentMethod, input.paymentMethod));
+
+  const page = input.page ?? 1;
+  const pageSize = input.pageSize ?? 20;
+  const offset = (Math.max(1, page) - 1) * pageSize;
+  const sortBy = assertAllowedSortBy(input.sortBy, ["occurredAt", "amount", "createdAt"], "occurredAt");
+  const sortColumn = sortBy === "amount" ? transactions.amount : sortBy === "createdAt" ? transactions.createdAt : transactions.occurredAt;
+  const sortDirection = input.order === "asc" ? asc(sortColumn) : desc(sortColumn);
+
+  const [todayRows, weekRows, categoryRows, rows, countRows, categoryOptionsRows, paymentMethodRows] = await Promise.all([
+    db
+      .select({
+        total: sql<string>`coalesce(sum(${transactions.amount}), 0)::text`,
+        currency: sql<string>`coalesce(max(${transactions.currency}), 'TZS')`,
+      })
+      .from(transactions)
+      .where(and(...basePredicates, gte(transactions.occurredAt, todayStart), lt(transactions.occurredAt, tomorrowStart))),
+    db
+      .select({
+        total: sql<string>`coalesce(sum(${transactions.amount}), 0)::text`,
+        currency: sql<string>`coalesce(max(${transactions.currency}), 'TZS')`,
+      })
+      .from(transactions)
+      .where(and(...basePredicates, gte(transactions.occurredAt, weekStart), lt(transactions.occurredAt, tomorrowStart))),
+    db
+      .select({
+        category: sql<string>`coalesce(${transactions.category}, 'Other')`,
+        total: sql<string>`coalesce(sum(${transactions.amount}), 0)::text`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(transactions)
+      .where(and(...basePredicates, gte(transactions.occurredAt, todayStart), lt(transactions.occurredAt, tomorrowStart)))
+      .groupBy(sql`coalesce(${transactions.category}, 'Other')`)
+      .orderBy(sql`sum(${transactions.amount}) desc`),
+    db
+      .select()
+      .from(transactions)
+      .where(and(...basePredicates, gte(transactions.occurredAt, from), lt(transactions.occurredAt, to)))
+      .orderBy(sortDirection)
+      .limit(pageSize)
+      .offset(offset),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(transactions)
+      .where(and(...basePredicates, gte(transactions.occurredAt, from), lt(transactions.occurredAt, to))),
+    db
+      .selectDistinct({ category: sql<string>`coalesce(${transactions.category}, 'Other')` })
+      .from(transactions)
+      .where(and(eq(transactions.type, "expense"), eq(transactions.status, "posted")))
+      .orderBy(sql`coalesce(${transactions.category}, 'Other') asc`),
+    db
+      .selectDistinct({ paymentMethod: sql<string>`coalesce(${transactions.paymentMethod}, 'other')` })
+      .from(transactions)
+      .where(and(eq(transactions.type, "expense"), eq(transactions.status, "posted")))
+      .orderBy(sql`coalesce(${transactions.paymentMethod}, 'other') asc`),
+  ]);
+
+  const total = countRows[0]?.count ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currency = todayRows[0]?.currency ?? weekRows[0]?.currency ?? rows[0]?.currency ?? "TZS";
+  return {
+    currency,
+    todayTotal: todayRows[0]?.total ?? "0",
+    weekTotal: weekRows[0]?.total ?? "0",
+    todayByCategory: categoryRows,
+    recentTransactions: rows,
+    filters: {
+      range: input.range ?? "today",
+      date: input.date ?? formatDateOnly(now),
+      from: formatDateOnly(from),
+      to: formatDateOnly(new Date(to.getTime() - 86_400_000)),
+      category: input.category ?? "",
+      paymentMethod: input.paymentMethod ?? "",
+      search: input.search ?? "",
+      sortBy,
+      order: input.order ?? "desc",
+      page,
+      pageSize,
+    },
+    categoryOptions: categoryOptionsRows.map((row) => row.category),
+    paymentMethodOptions: paymentMethodRows.map((row) => row.paymentMethod),
+    meta: {
+      page,
+      pageSize,
+      total,
+      totalPages,
+    },
+  };
+}
+
+export async function getDailyExpenseNote(input: { userId: string; noteDate: string }) {
+  const rows = await db
+    .select()
+    .from(dailyExpenseNotes)
+    .where(and(eq(dailyExpenseNotes.userId, input.userId), eq(dailyExpenseNotes.noteDate, input.noteDate)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function upsertDailyExpenseNote(input: { userId: string; noteDate: string; body: string }) {
+  const existing = await getDailyExpenseNote({ userId: input.userId, noteDate: input.noteDate });
+  if (!existing) {
+    const rowId = id("dnote");
+    await db.insert(dailyExpenseNotes).values({
+      id: rowId,
+      userId: input.userId,
+      noteDate: input.noteDate,
+      body: input.body,
+    });
+    const created = await getDailyExpenseNote({ userId: input.userId, noteDate: input.noteDate });
+    return created;
+  }
+
+  await db
+    .update(dailyExpenseNotes)
+    .set({ body: input.body, updatedAt: new Date() })
+    .where(eq(dailyExpenseNotes.id, existing.id));
+  return getDailyExpenseNote({ userId: input.userId, noteDate: input.noteDate });
+}
+
+export async function getDashboardCommandCenter(input: { userId?: string } = {}) {
+  const userId = input.userId ?? "user_owner";
+  const [finance, reminders, proposals, events] = await Promise.all([
+    getSimpleFinanceOverview(),
+    listUnifiedRemindersPage({ userId, page: 1, pageSize: 6, status: "pending", order: "asc" }),
+    listActionProposalsPage({ userId, page: 1, pageSize: 6, status: "pending", order: "desc" }),
+    listEvents(8),
+  ]);
+
+  return {
+    finance,
+    reminders: reminders.data,
+    pendingApprovals: proposals.data,
+    recentActivity: events,
+    connectedServices: [],
+  };
+}
+
 export async function createEngagement(input: {
   userId?: string;
   clientId?: string;
@@ -2008,6 +2366,155 @@ export async function getEngagementDetail(engagementId: string) {
   return { engagement, participants, ledger, summary, audit };
 }
 
+export async function listTasksPage(input: PageParams & {
+  userId: string;
+  search?: string;
+  status?: string;
+  priority?: string;
+  dueBucket?: string;
+  sortBy?: string;
+  order?: "asc" | "desc";
+}) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [eq(tasks.userId, input.userId)];
+  if (input.search) predicates.push(or(ilike(tasks.title, `%${input.search}%`), ilike(tasks.notes, `%${input.search}%`)));
+  if (input.status) predicates.push(eq(tasks.status, input.status));
+  if (input.priority) predicates.push(eq(tasks.priority, input.priority));
+
+  const now = new Date();
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  const dayEnd = new Date(dayStart);
+  dayEnd.setDate(dayEnd.getDate() + 1);
+  if (input.dueBucket === "today") predicates.push(and(gte(tasks.dueDate, dayStart), lt(tasks.dueDate, dayEnd)));
+  if (input.dueBucket === "overdue") predicates.push(and(lt(tasks.dueDate, dayStart), eq(tasks.status, "open")));
+  if (input.dueBucket === "upcoming") predicates.push(and(gte(tasks.dueDate, dayEnd), eq(tasks.status, "open")));
+  if (input.dueBucket === "none") predicates.push(sql`${tasks.dueDate} is null`);
+
+  const where = and(...predicates);
+  const sortMap = {
+    createdAt: tasks.createdAt,
+    updatedAt: tasks.updatedAt,
+    dueDate: tasks.dueDate,
+    priority: tasks.priority,
+    title: tasks.title,
+    status: tasks.status,
+  };
+  const sortBy = assertAllowedSortBy(input.sortBy, Object.keys(sortMap), "updatedAt");
+  const sortDirection = input.order === "asc" ? asc(sortMap[sortBy]) : desc(sortMap[sortBy]);
+
+  const rows = await db.select().from(tasks).where(where).orderBy(sortDirection).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(tasks).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows.map(serializeTask), meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function createTask(input: { userId: string; title: string; notes?: string; status?: TaskStatus; priority?: TaskPriority; dueDate?: string | null }) {
+  const rowId = id("task");
+  const normalizedStatus = (input.status ?? "open") as TaskStatus;
+  const now = new Date();
+  const dueDate = input.dueDate ? new Date(input.dueDate) : null;
+  await db.insert(tasks).values({
+    id: rowId,
+    userId: input.userId,
+    title: input.title.trim(),
+    notes: input.notes?.trim() || null,
+    status: normalizedStatus,
+    priority: input.priority ?? "medium",
+    dueDate: dueDate && !Number.isNaN(dueDate.getTime()) ? dueDate : null,
+    completedAt: normalizedStatus === "done" ? now : null,
+  });
+  const rows = await db.select().from(tasks).where(eq(tasks.id, rowId)).limit(1);
+  return serializeTask(rows[0]);
+}
+
+export async function updateTask(input: { id: string; userId: string; title?: string; notes?: string | null; status?: TaskStatus; priority?: TaskPriority; dueDate?: string | null }) {
+  const existing = await db.select().from(tasks).where(and(eq(tasks.id, input.id), eq(tasks.userId, input.userId))).limit(1);
+  const row = existing[0];
+  if (!row) return null;
+  const dueDate = input.dueDate === undefined ? undefined : (input.dueDate ? new Date(input.dueDate) : null);
+  const nextStatus = input.status ?? (row.status as TaskStatus);
+  await db.update(tasks).set({
+    title: input.title?.trim() || row.title,
+    notes: input.notes === undefined ? row.notes : (input.notes?.trim() || null),
+    status: nextStatus,
+    priority: input.priority ?? (row.priority as TaskPriority),
+    dueDate: dueDate === undefined ? row.dueDate : (dueDate && !Number.isNaN(dueDate.getTime()) ? dueDate : null),
+    completedAt: nextStatus === "done" ? (row.completedAt ?? new Date()) : null,
+    updatedAt: new Date(),
+  }).where(eq(tasks.id, input.id));
+  const updated = await db.select().from(tasks).where(eq(tasks.id, input.id)).limit(1);
+  return serializeTask(updated[0]);
+}
+
+export async function archiveTask(input: { id: string; userId: string }) {
+  return updateTask({ id: input.id, userId: input.userId, status: "archived" });
+}
+
+export async function upsertTrustedActionForProposal(input: { proposal: ActionProposalDTO; userId: string }) {
+  const { signature, scope } = trustedSignatureForProposal({
+    actionType: input.proposal.actionType,
+    category: input.proposal.category,
+    resourceType: input.proposal.resourceType,
+    payload: input.proposal.payload,
+  });
+  const existing = await db.select().from(trustedActions).where(and(eq(trustedActions.userId, input.userId), eq(trustedActions.signature, signature))).limit(1);
+  if (existing[0]) {
+    await db.update(trustedActions).set({
+      isActive: "true",
+      actionType: input.proposal.actionType,
+      category: input.proposal.category,
+      resourceType: input.proposal.resourceType ?? null,
+      scope: JSON.stringify(scope),
+      updatedAt: new Date(),
+    }).where(eq(trustedActions.id, existing[0].id));
+    const updated = await db.select().from(trustedActions).where(eq(trustedActions.id, existing[0].id)).limit(1);
+    return serializeTrustedAction(updated[0]);
+  }
+  const rowId = id("trust");
+  await db.insert(trustedActions).values({
+    id: rowId,
+    userId: input.userId,
+    actionType: input.proposal.actionType,
+    category: input.proposal.category,
+    resourceType: input.proposal.resourceType ?? null,
+    signature,
+    scope: JSON.stringify(scope),
+    isActive: "true",
+  });
+  const rows = await db.select().from(trustedActions).where(eq(trustedActions.id, rowId)).limit(1);
+  return serializeTrustedAction(rows[0]);
+}
+
+export async function resolveTrustedRuleForProposal(input: { userId?: string | null; actionType: string; category?: string | null; resourceType?: string | null; payload: Record<string, unknown> }) {
+  if (!input.userId) return null;
+  const { signature } = trustedSignatureForProposal(input);
+  const rows = await db.select().from(trustedActions).where(and(eq(trustedActions.userId, input.userId), eq(trustedActions.signature, signature), eq(trustedActions.isActive, "true"))).limit(1);
+  if (!rows[0]) return null;
+  await db.update(trustedActions).set({ lastUsedAt: new Date(), updatedAt: new Date() }).where(eq(trustedActions.id, rows[0].id));
+  const updated = await db.select().from(trustedActions).where(eq(trustedActions.id, rows[0].id)).limit(1);
+  return serializeTrustedAction(updated[0]);
+}
+
+export async function listTrustedActionsPage(input: PageParams & { userId: string; search?: string; actionType?: string; order?: "asc" | "desc" }) {
+  const { page, pageSize, offset } = normalizePage(input);
+  const predicates: any[] = [eq(trustedActions.userId, input.userId), eq(trustedActions.isActive, "true")];
+  if (input.search) predicates.push(or(ilike(trustedActions.actionType, `%${input.search}%`), ilike(trustedActions.category, `%${input.search}%`)));
+  if (input.actionType) predicates.push(eq(trustedActions.actionType, input.actionType));
+  const where = and(...predicates);
+  const rows = await db.select().from(trustedActions).where(where).orderBy(input.order === "asc" ? asc(trustedActions.createdAt) : desc(trustedActions.createdAt)).limit(pageSize).offset(offset);
+  const countRows = await db.select({ count: sql<number>`count(*)::int` }).from(trustedActions).where(where);
+  const total = countRows[0]?.count ?? 0;
+  return { data: rows.map(serializeTrustedAction), meta: buildPageMeta(page, pageSize, total) };
+}
+
+export async function revokeTrustedAction(input: { id: string; userId: string }) {
+  const rows = await db.select().from(trustedActions).where(and(eq(trustedActions.id, input.id), eq(trustedActions.userId, input.userId))).limit(1);
+  if (!rows[0]) return null;
+  await db.update(trustedActions).set({ isActive: "false", updatedAt: new Date() }).where(eq(trustedActions.id, input.id));
+  return { id: input.id, revoked: true };
+}
+
 export async function createActionProposal(input: {
   conversationId: string;
   turnId?: string;
@@ -2042,15 +2549,38 @@ export async function createActionProposal(input: {
     expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
   });
   const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, rowId)).limit(1);
-  const proposal = serializeProposal(rows[0]);
+  let proposal = serializeProposal(rows[0]);
+  const trusted = await resolveTrustedRuleForProposal({
+    userId: input.userId,
+    actionType: proposal.actionType,
+    category: proposal.category,
+    resourceType: proposal.resourceType,
+    payload: proposal.payload,
+  });
+  if (trusted) {
+    const approved = await approveActionProposal({
+      proposalId: proposal.id,
+      actor: "trusted-rule",
+      confirmationText: "APPROVE",
+      alwaysAllow: true,
+    });
+    if (approved) proposal = approved;
+  }
   if (input.turnId) {
     await saveConversationEvent({
       conversationId: input.conversationId,
       turnId: input.turnId,
-      type: "proposal_created",
+      type: proposal.status === "pending" ? "proposal_created" : "receipt",
       resourceType: "action_proposal",
       resourceId: rowId,
-      payload: { proposalId: rowId, title: input.title, actionType: input.actionType },
+      payload: proposal.status === "pending"
+        ? { proposalId: rowId, title: input.title, actionType: input.actionType }
+        : {
+          status: proposal.status,
+          title: proposal.title,
+          summary: "Trusted rule applied · Executed automatically",
+          trustedActionRuleId: trusted?.id ?? null,
+        },
     });
   }
   return proposal;
@@ -2220,9 +2750,9 @@ function arrayFromPayload(payload: Record<string, unknown>, key: string): Record
     : [];
 }
 
-async function executeActionProposal(proposal: typeof actionProposals.$inferSelect, actor: string) {
+async function executeActionProposal(proposal: typeof actionProposals.$inferSelect, actor: string, opts?: { allowHighRisk?: boolean }) {
   const payload = parseJsonObject(proposal.payload) ?? {};
-  if (["high", "critical"].includes(proposal.riskLevel)) {
+  if (["high", "critical"].includes(proposal.riskLevel) && !opts?.allowHighRisk) {
     throw new Error("high-risk proposal requires an explicit safe handler before execution");
   }
 
@@ -2424,7 +2954,7 @@ async function executeActionProposal(proposal: typeof actionProposals.$inferSele
   };
 }
 
-export async function approveActionProposal(input: { proposalId: string; actor: string; confirmationText?: string }) {
+export async function approveActionProposal(input: { proposalId: string; actor: string; confirmationText?: string; alwaysAllow?: boolean }) {
   const rows = await db.select().from(actionProposals).where(eq(actionProposals.id, input.proposalId)).limit(1);
   const proposal = rows[0];
   if (!proposal) return null;
@@ -2439,7 +2969,7 @@ export async function approveActionProposal(input: { proposalId: string; actor: 
   }
 
   try {
-    const execution = await executeActionProposal(proposal, input.actor);
+    const execution = await executeActionProposal(proposal, input.actor, { allowHighRisk: Boolean(input.alwaysAllow) });
     const status = execution.executed ? "executed" : "approved";
     await db
       .update(actionProposals)
@@ -2460,6 +2990,9 @@ export async function approveActionProposal(input: { proposalId: string; actor: 
       entityId: proposal.id,
       metadata: { actionType: proposal.actionType, resourceType: execution.resourceType, resourceId: execution.resourceId },
     });
+    if (input.alwaysAllow && proposal.userId) {
+      await upsertTrustedActionForProposal({ proposal: serializeProposal(proposal), userId: proposal.userId });
+    }
     await saveConversationEvent({
       conversationId: proposal.conversationId,
       turnId: null,

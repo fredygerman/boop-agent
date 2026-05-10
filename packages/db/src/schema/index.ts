@@ -29,3 +29,6 @@ export * from "./verifications";
 export * from "./generalReminders";
 export * from "./notifications";
 export * from "./pushSubscriptions";
+export * from "./dailyExpenseNotes";
+export * from "./tasks";
+export * from "./trustedActions";

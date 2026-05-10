@@ -328,6 +328,48 @@ export interface TransactionDTO {
   updatedAt: string;
 }
 
+export type TaskStatus = "open" | "done" | "archived";
+export type TaskPriority = "low" | "medium" | "high";
+export type TaskDueBucket = "today" | "overdue" | "upcoming" | "none";
+
+export interface TaskDTO {
+  id: string;
+  userId: string;
+  title: string;
+  notes?: string | null;
+  status: TaskStatus;
+  priority: TaskPriority;
+  dueDate?: string | null;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TasksListQueryDTO {
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  status?: TaskStatus | "";
+  priority?: TaskPriority | "";
+  dueBucket?: TaskDueBucket | "";
+  sortBy?: "createdAt" | "updatedAt" | "dueDate" | "priority" | "title" | "status";
+  order?: "asc" | "desc";
+}
+
+export interface TrustedActionRuleDTO {
+  id: string;
+  userId: string;
+  actionType: string;
+  resourceType?: string | null;
+  category?: string | null;
+  signature: string;
+  scope: Record<string, unknown>;
+  isActive: boolean;
+  lastUsedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ActionProposalStatus = "pending" | "approved" | "declined" | "executed" | "failed" | "expired" | "stale";
 
 export type ActionRiskLevel = "low" | "medium" | "high" | "critical";

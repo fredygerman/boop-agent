@@ -29,9 +29,18 @@ import {
   getMemoryGraph,
   getFinanceReport,
   getAgentFinanceSummary,
+  getDashboardCommandCenter,
   getEngagement,
   getEngagementDetail,
   getEngagementSummary,
+  getSimpleFinanceOverview,
+  getDailyExpenseNote,
+  listTasksPage,
+  createTask,
+  updateTask,
+  archiveTask,
+  listTrustedActionsPage,
+  revokeTrustedAction,
   getSettings,
   hybridRecallMemories,
   listApprovalsPage,
@@ -56,6 +65,9 @@ import {
   listOverdueInvoices,
   listPaymentRemindersPage,
   listTransactionsPage,
+  createTransaction,
+  updateTransaction,
+  ignoreTransaction,
   listConversationsPage,
   listConversationMessagesPage,
   listConversationTimelinePage,
@@ -68,7 +80,9 @@ import {
   retryActionProposal,
   editDraftProposal,
   pruneConversationEventsOlderThan,
+  upsertTrustedActionForProposal,
   updateGeneralReminder,
+  upsertDailyExpenseNote,
   listUnifiedRemindersPage,
   listNotificationsPage,
   upsertPushSubscription,
@@ -183,6 +197,11 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
       latestMessages: messages,
       latestAgents: agents.slice(0, 20).map((a) => ({ ...a, mcpServers: JSON.parse(a.mcpServers || "[]") })),
     }));
+  });
+
+  app.get("/api/dashboard/command-center", async (_req, res) => {
+    const summary = await getDashboardCommandCenter({ userId: "user_owner" });
+    res.json(ok(summary));
   });
 
   app.get("/api/automations", async (req, res) => {
@@ -607,6 +626,213 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
     res.json(ok({ clients, deals, invoices, engagements }));
   });
 
+  app.get("/api/page/finance-simple", async (_req, res) => {
+    const range = _req.query.range ? String(_req.query.range) : undefined;
+    const date = _req.query.date ? String(_req.query.date) : undefined;
+    const from = _req.query.from ? String(_req.query.from) : undefined;
+    const to = _req.query.to ? String(_req.query.to) : undefined;
+    const category = _req.query.category ? String(_req.query.category) : undefined;
+    const paymentMethod = _req.query.paymentMethod ? String(_req.query.paymentMethod) : undefined;
+    const search = _req.query.search ? String(_req.query.search) : undefined;
+    const sortBy = _req.query.sortBy ? String(_req.query.sortBy) : undefined;
+    const order = _req.query.order === "asc" ? "asc" : "desc";
+    const page = Number(_req.query.page || 1);
+    const pageSize = Number(_req.query.pageSize || 20);
+    const summary = await getSimpleFinanceOverview({
+      userId: "user_owner",
+      range: range as any,
+      date,
+      from,
+      to,
+      category,
+      paymentMethod,
+      search,
+      sortBy,
+      order,
+      page: Number.isFinite(page) ? page : 1,
+      pageSize: Number.isFinite(pageSize) ? pageSize : 20,
+    });
+    const noteDate = summary.filters?.date ?? date ?? new Date().toISOString().slice(0, 10);
+    const dailyNote = await getDailyExpenseNote({ userId: "user_owner", noteDate });
+    res.json(ok({ ...summary, dailyNote: dailyNote?.body ?? "", noteDate }));
+  });
+
+  app.get("/api/finance/daily-note", async (req, res) => {
+    const noteDate = req.query.date ? String(req.query.date) : new Date().toISOString().slice(0, 10);
+    const row = await getDailyExpenseNote({ userId: "user_owner", noteDate });
+    res.json(ok({ noteDate, body: row?.body ?? "" }));
+  });
+
+  app.put("/api/finance/daily-note", async (req, res) => {
+    const noteDate = req.body?.noteDate ? String(req.body.noteDate) : new Date().toISOString().slice(0, 10);
+    const body = req.body?.body ? String(req.body.body) : "";
+    const row = await upsertDailyExpenseNote({ userId: "user_owner", noteDate, body });
+    res.json(ok({ noteDate, body: row?.body ?? "" }));
+  });
+
+  app.patch("/api/finance/transactions/:id", async (req, res) => {
+    const amount = req.body?.amount !== undefined ? Number(req.body.amount) : undefined;
+    if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) {
+      res.status(400).json(err("VALIDATION_ERROR", "amount must be greater than 0"));
+      return;
+    }
+    const row = await updateTransaction({
+      id: req.params.id,
+      amount,
+      currency: req.body?.currency ? String(req.body.currency).toUpperCase() : undefined,
+      category: req.body?.category !== undefined ? String(req.body.category) : undefined,
+      counterparty: req.body?.counterparty !== undefined ? String(req.body.counterparty) : undefined,
+      description: req.body?.description !== undefined ? String(req.body.description) : undefined,
+      paymentMethod: req.body?.paymentMethod !== undefined ? String(req.body.paymentMethod) : undefined,
+      occurredAt: req.body?.occurredAt ? String(req.body.occurredAt) : undefined,
+    });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "transaction not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.delete("/api/finance/transactions/:id", async (req, res) => {
+    const row = await ignoreTransaction(req.params.id);
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "transaction not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.post("/api/finance/transactions", async (req, res) => {
+    const amount = Number(req.body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json(err("VALIDATION_ERROR", "amount must be greater than 0"));
+      return;
+    }
+    const occurredAt = req.body?.occurredAt ? new Date(String(req.body.occurredAt)) : new Date();
+    if (Number.isNaN(occurredAt.getTime())) {
+      res.status(400).json(err("VALIDATION_ERROR", "occurredAt must be a valid date"));
+      return;
+    }
+    const row = await createTransaction({
+      userId: "user_owner",
+      type: "expense",
+      amount,
+      currency: req.body?.currency ? String(req.body.currency).toUpperCase() : "TZS",
+      category: req.body?.category ? String(req.body.category) : "Other",
+      counterparty: req.body?.counterparty ? String(req.body.counterparty) : undefined,
+      description: req.body?.description ? String(req.body.description) : undefined,
+      paymentMethod: req.body?.paymentMethod ? String(req.body.paymentMethod) : undefined,
+      source: "manual",
+      status: "posted",
+      occurredAt: occurredAt.toISOString(),
+    });
+    res.status(201).json(ok(row));
+  });
+
+  app.get("/api/tasks", async (req, res) => {
+    const q = parseListQuery(req);
+    const page = await listTasksPage({
+      userId: "user_owner",
+      page: q.page,
+      pageSize: q.pageSize,
+      search: q.search,
+      status: req.query.status ? String(req.query.status) : undefined,
+      priority: req.query.priority ? String(req.query.priority) : undefined,
+      dueBucket: req.query.dueBucket ? String(req.query.dueBucket) : undefined,
+      sortBy: assertAllowedSortBy(q.sortBy, ["createdAt", "updatedAt", "dueDate", "priority", "title", "status"], "updatedAt"),
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.post("/api/tasks", async (req, res) => {
+    const title = String(req.body?.title ?? "").trim();
+    if (!title) {
+      res.status(400).json(err("VALIDATION_ERROR", "title is required"));
+      return;
+    }
+    const row = await createTask({
+      userId: "user_owner",
+      title,
+      notes: req.body?.notes ? String(req.body.notes) : undefined,
+      status: req.body?.status ? String(req.body.status) as any : undefined,
+      priority: req.body?.priority ? String(req.body.priority) as any : undefined,
+      dueDate: req.body?.dueDate ? String(req.body.dueDate) : undefined,
+    });
+    res.status(201).json(ok(row));
+  });
+
+  app.patch("/api/tasks/:id", async (req, res) => {
+    const row = await updateTask({
+      id: req.params.id,
+      userId: "user_owner",
+      title: req.body?.title !== undefined ? String(req.body.title) : undefined,
+      notes: req.body?.notes !== undefined ? (req.body.notes === null ? null : String(req.body.notes)) : undefined,
+      status: req.body?.status ? String(req.body.status) as any : undefined,
+      priority: req.body?.priority ? String(req.body.priority) as any : undefined,
+      dueDate: req.body?.dueDate !== undefined ? (req.body.dueDate ? String(req.body.dueDate) : null) : undefined,
+    });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "task not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.delete("/api/tasks/:id", async (req, res) => {
+    const row = await archiveTask({ id: req.params.id, userId: "user_owner" });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "task not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.get("/api/trusted-actions", async (req, res) => {
+    const q = parseListQuery(req);
+    const page = await listTrustedActionsPage({
+      userId: "user_owner",
+      page: q.page,
+      pageSize: q.pageSize,
+      search: q.search,
+      actionType: req.query.actionType ? String(req.query.actionType) : undefined,
+      order: q.order,
+    });
+    res.json(ok(page));
+  });
+
+  app.delete("/api/trusted-actions/:id", async (req, res) => {
+    const row = await revokeTrustedAction({ id: req.params.id, userId: "user_owner" });
+    if (!row) {
+      res.status(404).json(err("NOT_FOUND", "trusted action not found"));
+      return;
+    }
+    res.json(ok(row));
+  });
+
+  app.get("/api/page/tasks", async (req, res) => {
+    const q = parseListQuery(req);
+    const tasksPage = await listTasksPage({
+      userId: "user_owner",
+      page: q.page,
+      pageSize: q.pageSize,
+      search: q.search,
+      status: req.query.status ? String(req.query.status) : undefined,
+      priority: req.query.priority ? String(req.query.priority) : undefined,
+      dueBucket: req.query.dueBucket ? String(req.query.dueBucket) : undefined,
+      sortBy: assertAllowedSortBy(q.sortBy, ["createdAt", "updatedAt", "dueDate", "priority", "title", "status"], "updatedAt"),
+      order: q.order,
+    });
+    const trusted = await listTrustedActionsPage({
+      userId: "user_owner",
+      page: Number(req.query.trustedPage || 1),
+      pageSize: Number(req.query.trustedPageSize || 20),
+      search: req.query.trustedSearch ? String(req.query.trustedSearch) : undefined,
+      order: req.query.trustedOrder === "asc" ? "asc" : "desc",
+    });
+    res.json(ok({ tasks: tasksPage, trustedActions: trusted }));
+  });
+
   app.get("/api/page/automations", async (req, res) => {
     const autosQ = parseScopedListQuery(req, "automations");
     const runsQ = parseScopedListQuery(req, "runs");
@@ -801,6 +1027,7 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
         proposalId: req.params.id,
         actor: identity.actor,
         confirmationText: req.body?.confirmationText ? String(req.body.confirmationText) : undefined,
+        alwaysAllow: req.body?.alwaysAllow === true,
       });
       if (!row) {
         res.status(404).json(err("NOT_FOUND", "proposal not found"));
@@ -810,6 +1037,18 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
     } catch (error) {
       res.status(400).json(err("VALIDATION_ERROR", error instanceof Error ? error.message : "proposal approval failed"));
     }
+  });
+
+  app.post("/api/agent/proposals/:id/trust", async (req, res) => {
+    const identity = requireInternal(req, res);
+    if (!identity) return;
+    const proposal = await getActionProposal(req.params.id);
+    if (!proposal || !proposal.userId) {
+      res.status(404).json(err("NOT_FOUND", "proposal not found"));
+      return;
+    }
+    const row = await upsertTrustedActionForProposal({ proposal, userId: proposal.userId });
+    res.status(201).json(ok(row));
   });
 
   app.post("/api/agent/proposals/:id/decline", async (req, res) => {

@@ -138,7 +138,7 @@ function FieldPreview({ fields }: { fields: PreviewField[] }) {
 }
 
 export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposalDTO; onResolved?: (proposal: ActionProposalDTO) => void }) {
-  const [busy, setBusy] = useState<"approve" | "decline" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "always" | "decline" | null>(null);
   const [retryBusy, setRetryBusy] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -153,13 +153,13 @@ export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposa
   const preview = useMemo(() => previewForProposal(local), [local]);
   const technicalPayload = useMemo(() => JSON.stringify(maskSensitive(local.payload), null, 2), [local.payload]);
 
-  async function decide(decision: "approve" | "decline") {
+  async function decide(decision: "approve" | "always" | "decline") {
     if (!pending || busy) return;
     setBusy(decision);
-    const res = await fetch(`/api/proposals/${local.id}/${decision}`, {
+    const res = await fetch(`/api/proposals/${local.id}/${decision === "decline" ? "decline" : "approve"}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(decision === "approve" ? { confirmationText } : {}),
+      body: JSON.stringify(decision === "decline" ? {} : { confirmationText, alwaysAllow: decision === "always" }),
     });
     const payload = await res.json();
     if (payload?.ok) {
@@ -256,10 +256,10 @@ export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposa
         className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-ink/45 transition hover:text-ink/65"
       >
         <ChevronDown className={clsx("h-3.5 w-3.5 transition", showPayload && "rotate-180")} />
-        {showPayload ? "Hide technical payload" : "Show technical payload"}
+        {showPayload ? "Hide advanced details" : "Advanced details"}
       </button>
       {showPayload ? (
-        <pre className="mt-2 max-h-48 overflow-auto rounded-2xl bg-[#eee6da] p-3 text-[11px] leading-relaxed text-ink/70">
+        <pre className="mt-2 max-h-48 overflow-auto rounded-2xl border border-[#ded4c7] bg-[#eee6da]/70 p-3 text-[11px] leading-relaxed text-ink/60">
           {technicalPayload}
         </pre>
       ) : null}
@@ -282,7 +282,16 @@ export function ProposalCard({ proposal, onResolved }: { proposal: ActionProposa
             className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-3 text-sm font-medium text-white disabled:opacity-50"
           >
             <Check className="h-4 w-4" />
-            {busy === "approve" ? "Approving" : "Approve"}
+            {busy === "approve" ? "Approving" : "Approve once"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void decide("always")}
+            disabled={Boolean(busy) || (highRisk && confirmationText !== "APPROVE")}
+            className="inline-flex h-9 items-center gap-2 rounded-full border border-[#d8cfc2] bg-white px-3 text-sm font-medium text-ink disabled:opacity-50"
+          >
+            <Check className="h-4 w-4" />
+            {busy === "always" ? "Saving rule" : "Always allow"}
           </button>
           <button
             type="button"
