@@ -1,17 +1,11 @@
-import { requireSession } from "@/lib/session";
-import { callInternal } from "@/lib/api";
-import { ReminderList } from "@/components/reminder-list";
+import { DashboardHandoff } from "@/components/dashboard-handoff";
 
-type ReminderRow = { id: string; sourceType: string; title: string; detail?: string; status: string; dueAt: string };
-
-export default async function RemindersPage() {
-  const session = await requireSession();
-  const page = await callInternal<{ data: ReminderRow[] }>("/api/agent/reminders?page=1&pageSize=40&order=desc", session.user.id, session.user.email ?? "agent-user");
+export default function RemindersPage() {
   return (
-    <section className="panel p-4">
-      <h2 className="text-lg font-semibold">Reminders</h2>
-      <p className="mb-3 text-sm text-ink/70">General + finance reminders in one feed.</p>
-      <ReminderList initialItems={page.data} />
-    </section>
+    <DashboardHandoff
+      title="Reminders now live in the dashboard."
+      description="Use the dashboard for browsing and managing reminder queues. Chat can still create or discuss reminders, and confirmation cards stay here when approval is needed."
+      path="/reminders"
+    />
   );
 }

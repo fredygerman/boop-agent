@@ -1,306 +1,400 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
 import { parseAsInteger, parseAsString, useQueryStates } from "nuqs";
-import { useDashboardTheme } from "../components/dashboard-theme";
 import { DataTable, type TableMeta } from "../components/data-table/data-table";
 import { TableFilters } from "../components/data-table/table-filters";
 import { fetchApi } from "../lib/api";
+import type { FinanceSearchParams } from "../lib/search-params/finance";
 
-type Client = { id: string; name: string; email?: string; phone?: string; status: string };
-type Deal = { id: string; clientId: string; title: string; stage: string; amount: string; currency: string };
-type Invoice = { id: string; number: string; status: string; amountDue: string; currency: string; dueDate: string };
-type Engagement = { id: string; title: string; type: string; status: string; currency: string; description?: string; updatedAt: string };
-type EngagementDetail = {
-  engagement: Engagement;
-  participants: Array<{ id: string; name: string; role: string }>;
-  ledger: Array<{ id: string; entryType: string; label: string; amount: string; currency: string; occurredAt: string }>;
-  summary: { grossIncome: string; expenses: string; userProfit: string; payables: string; remainingBalance: string; currency: string };
-  audit: Array<{ id: string; action: string; actor: string; createdAt: string }>;
+type Transaction = {
+  id: string;
+  type: "income" | "expense" | "client_payment";
+  amount: string;
+  currency: string;
+  category?: string | null;
+  counterparty?: string | null;
+  description?: string | null;
+  paymentMethod?: string | null;
+  occurredAt: string;
 };
-const emptyMeta: TableMeta = { page: 1, pageSize: 20, total: 0, totalPages: 1 };
 
-export function FinancePage() {
-  const { isDark } = useDashboardTheme();
+type CategoryTotal = { category: string; total: string; count: number };
+
+type FinancePagePayload = {
+  currency: string;
+  todayTotal: string;
+  weekTotal: string;
+  todayByCategory: CategoryTotal[];
+  recentTransactions: Transaction[];
+  dailyNote: string;
+  noteDate: string;
+  categoryOptions: string[];
+  paymentMethodOptions: string[];
+  meta: TableMeta;
+};
+
+function money(currency: string, value: string | number) {
+  const amount = typeof value === "number" ? value : Number(value || 0);
+  return new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency,
+    maximumFractionDigits: amount % 1 === 0 ? 0 : 2,
+  }).format(amount);
+}
+
+function dateTime(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
+export function FinancePage({ initialData, initialFilters }: { initialData: FinancePagePayload; initialFilters: FinanceSearchParams }) {
+  const router = useRouter();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [dailyNote, setDailyNote] = useState(initialData.dailyNote ?? "");
+  const [noteSaving, setNoteSaving] = useState(false);
   const [query, setQuery] = useQueryStates({
-    clientsPage: parseAsInteger.withDefault(1),
-    clientsPageSize: parseAsInteger.withDefault(20),
-    clientsSortBy: parseAsString.withDefault("createdAt"),
-    clientsOrder: parseAsString.withDefault("desc"),
-    clientsSearch: parseAsString.withDefault(""),
-    clientsStatus: parseAsString.withDefault(""),
-    dealsPage: parseAsInteger.withDefault(1),
-    dealsPageSize: parseAsInteger.withDefault(20),
-    dealsSortBy: parseAsString.withDefault("updatedAt"),
-    dealsOrder: parseAsString.withDefault("desc"),
-    dealsSearch: parseAsString.withDefault(""),
-    dealsStage: parseAsString.withDefault(""),
-    invoicesPage: parseAsInteger.withDefault(1),
-    invoicesPageSize: parseAsInteger.withDefault(20),
-    invoicesSortBy: parseAsString.withDefault("dueDate"),
-    invoicesOrder: parseAsString.withDefault("desc"),
-    invoicesSearch: parseAsString.withDefault(""),
-    invoicesStatus: parseAsString.withDefault(""),
-    engagementsPage: parseAsInteger.withDefault(1),
-    engagementsPageSize: parseAsInteger.withDefault(20),
-    engagementsSortBy: parseAsString.withDefault("updatedAt"),
-    engagementsOrder: parseAsString.withDefault("desc"),
-    engagementsSearch: parseAsString.withDefault(""),
-    engagementsStatus: parseAsString.withDefault(""),
+    page: parseAsInteger.withDefault(initialFilters.page),
+    pageSize: parseAsInteger.withDefault(initialFilters.pageSize),
+    search: parseAsString.withDefault(initialFilters.search),
+    range: parseAsString.withDefault(initialFilters.range),
+    date: parseAsString.withDefault(initialFilters.date),
+    from: parseAsString.withDefault(initialFilters.from),
+    to: parseAsString.withDefault(initialFilters.to),
+    category: parseAsString.withDefault(initialFilters.category),
+    paymentMethod: parseAsString.withDefault(initialFilters.paymentMethod),
+    sortBy: parseAsString.withDefault(initialFilters.sortBy),
+    order: parseAsString.withDefault(initialFilters.order),
+  }, { history: "push", shallow: false });
+
+  const [form, setForm] = useState({
+    amount: "",
+    currency: initialData.currency || "TZS",
+    category: "Food",
+    counterparty: "",
+    description: "",
+    paymentMethod: "cash",
+    occurredAt: new Date().toISOString().slice(0, 16),
   });
-  const [clientSearch, setClientSearch] = useState(query.clientsSearch);
-  const [dealSearch, setDealSearch] = useState(query.dealsSearch);
-  const [invoiceSearch, setInvoiceSearch] = useState(query.invoicesSearch);
-  const [engagementSearch, setEngagementSearch] = useState(query.engagementsSearch);
-  const [clients, setClients] = useState<Client[]>([]);
-  const [deals, setDeals] = useState<Deal[]>([]);
-  const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [engagements, setEngagements] = useState<Engagement[]>([]);
-  const [engagementDetail, setEngagementDetail] = useState<EngagementDetail | null>(null);
-  const [clientsMeta, setClientsMeta] = useState<TableMeta>(emptyMeta);
-  const [dealsMeta, setDealsMeta] = useState<TableMeta>(emptyMeta);
-  const [invoicesMeta, setInvoicesMeta] = useState<TableMeta>(emptyMeta);
-  const [engagementsMeta, setEngagementsMeta] = useState<TableMeta>(emptyMeta);
-  const [newClient, setNewClient] = useState({ name: "", email: "", phone: "" });
-  const [newDeal, setNewDeal] = useState({ clientId: "", title: "", stage: "lead", amount: "0", currency: "USD" });
-  const [newInvoice, setNewInvoice] = useState({ clientId: "", dealId: "", number: "", amountDue: "0", currency: "USD", dueDate: new Date().toISOString().slice(0, 16) });
-  const [newEngagement, setNewEngagement] = useState({ title: "", type: "resale", currency: "", description: "" });
-  const [newLedgerEntry, setNewLedgerEntry] = useState({ entryType: "income", label: "", amount: "", currency: "" });
 
-  useEffect(() => setClientSearch(query.clientsSearch), [query.clientsSearch]);
-  useEffect(() => setDealSearch(query.dealsSearch), [query.dealsSearch]);
-  useEffect(() => setInvoiceSearch(query.invoicesSearch), [query.invoicesSearch]);
-  useEffect(() => setEngagementSearch(query.engagementsSearch), [query.engagementsSearch]);
-  useEffect(() => { const t = setTimeout(() => { if (clientSearch !== query.clientsSearch) void setQuery({ clientsSearch: clientSearch, clientsPage: 1 }); }, 350); return () => clearTimeout(t); }, [clientSearch, query.clientsSearch, setQuery]);
-  useEffect(() => { const t = setTimeout(() => { if (dealSearch !== query.dealsSearch) void setQuery({ dealsSearch: dealSearch, dealsPage: 1 }); }, 350); return () => clearTimeout(t); }, [dealSearch, query.dealsSearch, setQuery]);
-  useEffect(() => { const t = setTimeout(() => { if (invoiceSearch !== query.invoicesSearch) void setQuery({ invoicesSearch: invoiceSearch, invoicesPage: 1 }); }, 350); return () => clearTimeout(t); }, [invoiceSearch, query.invoicesSearch, setQuery]);
-  useEffect(() => { const t = setTimeout(() => { if (engagementSearch !== query.engagementsSearch) void setQuery({ engagementsSearch: engagementSearch, engagementsPage: 1 }); }, 350); return () => clearTimeout(t); }, [engagementSearch, query.engagementsSearch, setQuery]);
+  const categoryMax = useMemo(() => {
+    return Math.max(...initialData.todayByCategory.map((item) => Number(item.total)), 1);
+  }, [initialData.todayByCategory]);
 
-  async function refresh() {
-    const params = new URLSearchParams({
-      clientsPage: String(query.clientsPage),
-      clientsPageSize: String(query.clientsPageSize),
-      clientsSortBy: query.clientsSortBy,
-      clientsOrder: query.clientsOrder,
-      dealsPage: String(query.dealsPage),
-      dealsPageSize: String(query.dealsPageSize),
-      dealsSortBy: query.dealsSortBy,
-      dealsOrder: query.dealsOrder,
-      invoicesPage: String(query.invoicesPage),
-      invoicesPageSize: String(query.invoicesPageSize),
-      invoicesSortBy: query.invoicesSortBy,
-      invoicesOrder: query.invoicesOrder,
-      engagementsPage: String(query.engagementsPage),
-      engagementsPageSize: String(query.engagementsPageSize),
-      engagementsSortBy: query.engagementsSortBy,
-      engagementsOrder: query.engagementsOrder,
-    });
-    if (query.clientsSearch) params.set("clientsSearch", query.clientsSearch);
-    if (query.clientsStatus) params.set("clientsStatus", query.clientsStatus);
-    if (query.dealsSearch) params.set("dealsSearch", query.dealsSearch);
-    if (query.dealsStage) params.set("dealsStage", query.dealsStage);
-    if (query.invoicesSearch) params.set("invoicesSearch", query.invoicesSearch);
-    if (query.invoicesStatus) params.set("invoicesStatus", query.invoicesStatus);
-    if (query.engagementsSearch) params.set("engagementsSearch", query.engagementsSearch);
-    if (query.engagementsStatus) params.set("engagementsStatus", query.engagementsStatus);
-    const data = await fetchApi<{ clients: { data: Client[]; meta: TableMeta }; deals: { data: Deal[]; meta: TableMeta }; invoices: { data: Invoice[]; meta: TableMeta }; engagements: { data: Engagement[]; meta: TableMeta } }>(`/api/page/finance?${params.toString()}`);
-    setClients(data.clients.data ?? []);
-    setDeals(data.deals.data ?? []);
-    setInvoices(data.invoices.data ?? []);
-    setEngagements(data.engagements.data ?? []);
-    setClientsMeta(data.clients.meta ?? emptyMeta);
-    setDealsMeta(data.deals.meta ?? emptyMeta);
-    setInvoicesMeta(data.invoices.meta ?? emptyMeta);
-    setEngagementsMeta(data.engagements.meta ?? emptyMeta);
+  const columns = useMemo<ColumnDef<Transaction>[]>(() => [
+    {
+      header: "Expense",
+      cell: ({ row }) => (
+        <div>
+          <p className="font-semibold">{row.original.counterparty || row.original.description || "Manual expense"}</p>
+          <p className="mt-0.5 text-xs text-[var(--color-muted)]">{row.original.description || row.original.paymentMethod || "Posted"}</p>
+        </div>
+      ),
+    },
+    { header: "Category", meta: { sortKey: "category" }, cell: ({ row }) => row.original.category || "Other" },
+    { header: "Method", meta: { sortKey: "paymentMethod" }, cell: ({ row }) => row.original.paymentMethod || "other" },
+    { header: "When", meta: { sortKey: "occurredAt" }, cell: ({ row }) => dateTime(row.original.occurredAt) },
+    { header: "Amount", meta: { sortKey: "amount" }, cell: ({ row }) => <span className="font-semibold">{money(row.original.currency, row.original.amount)}</span> },
+    {
+      header: "Actions",
+      cell: ({ row }) => (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="px-2 py-1 border rounded text-xs"
+            onClick={() => {
+              setEditingId(row.original.id);
+              setForm({
+                amount: row.original.amount,
+                currency: row.original.currency,
+                category: row.original.category || "Other",
+                counterparty: row.original.counterparty || "",
+                description: row.original.description || "",
+                paymentMethod: row.original.paymentMethod || "other",
+                occurredAt: new Date(row.original.occurredAt).toISOString().slice(0, 16),
+              });
+            }}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            className="px-2 py-1 border rounded text-xs"
+            onClick={() => void removeExpense(row.original.id)}
+          >
+            Delete
+          </button>
+        </div>
+      ),
+    },
+  ], []);
+
+  async function submitExpense(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amount = Number(form.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setError("Enter an expense amount greater than 0.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = {
+        amount,
+        currency: form.currency,
+        category: form.category,
+        counterparty: form.counterparty,
+        description: form.description,
+        paymentMethod: form.paymentMethod,
+        occurredAt: new Date(form.occurredAt).toISOString(),
+      };
+      if (editingId) {
+        await fetchApi(`/api/finance/transactions/${editingId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await fetchApi(`/api/finance/transactions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      }
+      setEditingId(null);
+      setForm((current) => ({
+        ...current,
+        amount: "",
+        counterparty: "",
+        description: "",
+        occurredAt: new Date().toISOString().slice(0, 16),
+      }));
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save expense");
+    } finally {
+      setSaving(false);
+    }
   }
 
-  async function openEngagement(id: string) {
-    const detail = await fetchApi<EngagementDetail>(`/api/engagements/${id}`);
-    setEngagementDetail(detail);
-    setNewLedgerEntry((entry) => ({ ...entry, currency: detail.engagement.currency }));
+  async function removeExpense(id: string) {
+    setError(null);
+    try {
+      await fetchApi(`/api/finance/transactions/${id}`, { method: "DELETE" });
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete expense");
+    }
   }
 
-  useEffect(() => { void refresh(); }, [
-    query.clientsPage, query.clientsPageSize, query.clientsSortBy, query.clientsOrder, query.clientsSearch, query.clientsStatus,
-    query.dealsPage, query.dealsPageSize, query.dealsSortBy, query.dealsOrder, query.dealsSearch, query.dealsStage,
-    query.invoicesPage, query.invoicesPageSize, query.invoicesSortBy, query.invoicesOrder, query.invoicesSearch, query.invoicesStatus,
-    query.engagementsPage, query.engagementsPageSize, query.engagementsSortBy, query.engagementsOrder, query.engagementsSearch, query.engagementsStatus,
-  ]);
-
-  const clientColumns = useMemo<ColumnDef<Client>[]>(() => [
-    { header: "Name", meta: { sortKey: "name" }, cell: ({ row }) => row.original.name },
-    { header: "Email", cell: ({ row }) => row.original.email || "-" },
-    { header: "Phone", cell: ({ row }) => row.original.phone || "-" },
-    { header: "Status", meta: { sortKey: "status" }, cell: ({ row }) => row.original.status },
-  ], []);
-  const dealColumns = useMemo<ColumnDef<Deal>[]>(() => [
-    { header: "Title", meta: { sortKey: "title" }, cell: ({ row }) => row.original.title },
-    { header: "Stage", meta: { sortKey: "stage" }, cell: ({ row }) => row.original.stage },
-    { header: "Client", cell: ({ row }) => row.original.clientId },
-    { header: "Amount", meta: { sortKey: "amount" }, cell: ({ row }) => `${row.original.currency} ${row.original.amount}` },
-  ], []);
-  const invoiceColumns = useMemo<ColumnDef<Invoice>[]>(() => [
-    { header: "Number", meta: { sortKey: "number" }, cell: ({ row }) => row.original.number },
-    { header: "Status", meta: { sortKey: "status" }, cell: ({ row }) => row.original.status },
-    { header: "Amount", meta: { sortKey: "amountDue" }, cell: ({ row }) => `${row.original.currency} ${row.original.amountDue}` },
-    { header: "Due Date", meta: { sortKey: "dueDate" }, cell: ({ row }) => new Date(row.original.dueDate).toLocaleString() },
-  ], []);
-  const engagementColumns = useMemo<ColumnDef<Engagement>[]>(() => [
-    { header: "Title", meta: { sortKey: "title" }, cell: ({ row }) => row.original.title },
-    { header: "Type", meta: { sortKey: "type" }, cell: ({ row }) => row.original.type },
-    { header: "Status", meta: { sortKey: "status" }, cell: ({ row }) => row.original.status },
-    { header: "Currency", cell: ({ row }) => row.original.currency },
-    { header: "Updated", meta: { sortKey: "updatedAt" }, cell: ({ row }) => new Date(row.original.updatedAt).toLocaleString() },
-    { header: "Actions", cell: ({ row }) => <button className="px-2 py-1 border rounded text-xs" onClick={() => void openEngagement(row.original.id)}>View</button> },
-  ], []);
+  async function saveDailyNote() {
+    setNoteSaving(true);
+    setError(null);
+    try {
+      await fetchApi(`/api/finance/daily-note`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ noteDate: initialData.noteDate, body: dailyNote }),
+      });
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save note");
+    } finally {
+      setNoteSaving(false);
+    }
+  }
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-          <h3 className="font-medium mb-2">New Client</h3>
-          <div className="space-y-2">
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Name" value={newClient.name} onChange={(e) => setNewClient((s) => ({ ...s, name: e.target.value }))} />
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Email" value={newClient.email} onChange={(e) => setNewClient((s) => ({ ...s, email: e.target.value }))} />
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Phone" value={newClient.phone} onChange={(e) => setNewClient((s) => ({ ...s, phone: e.target.value }))} />
-            <button className="px-3 py-1 border rounded" onClick={async () => { await fetchApi("/api/clients", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(newClient) }); setNewClient({ name: "", email: "", phone: "" }); await refresh(); }}>Create</button>
+    <div className="space-y-5">
+      <section className="ops-panel overflow-hidden">
+        <div className="grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+          <div>
+            <p className="text-xs uppercase tracking-[0.24em] text-[var(--color-muted)]">Daily expenses</p>
+            <h2 className="mt-2 text-3xl font-semibold tracking-[-0.05em]">Simple money capture, no business ledgers.</h2>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--color-soft)]">
+              Finance is intentionally narrow: add personal expenses, review today and this week, and keep recent spend visible.
+            </p>
           </div>
-        </section>
-        <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-          <h3 className="font-medium mb-2">New Deal</h3>
-          <div className="space-y-2">
-            <select className="w-full border rounded px-2 py-1 bg-transparent" value={newDeal.clientId} onChange={(e) => setNewDeal((s) => ({ ...s, clientId: e.target.value }))}><option value="">Select Client</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Title" value={newDeal.title} onChange={(e) => setNewDeal((s) => ({ ...s, title: e.target.value }))} />
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Amount" value={newDeal.amount} onChange={(e) => setNewDeal((s) => ({ ...s, amount: e.target.value }))} />
-            <button className="px-3 py-1 border rounded" onClick={async () => { await fetchApi("/api/deals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...newDeal, amount: Number(newDeal.amount) }) }); setNewDeal({ clientId: "", title: "", stage: "lead", amount: "0", currency: "USD" }); await refresh(); }}>Create</button>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-[1.25rem] border border-[var(--color-border)] bg-white/[0.04] p-4">
+              <p className="text-xs uppercase tracking-[0.18em] text-[var(--color-muted)]">Today</p>
+              <p className="mt-3 text-4xl font-semibold tracking-[-0.06em]">{money(initialData.currency, initialData.todayTotal)}</p>
+            </div>
+            <div className="rounded-[1.25rem] border border-[var(--color-border)] bg-white/[0.04] p-4">
+              <p className="text-xs uppercase tracking-[0.18em] text-[var(--color-muted)]">This week</p>
+              <p className="mt-3 text-4xl font-semibold tracking-[-0.06em]">{money(initialData.currency, initialData.weekTotal)}</p>
+            </div>
           </div>
-        </section>
-        <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-          <h3 className="font-medium mb-2">New Invoice</h3>
-          <div className="space-y-2">
-            <select className="w-full border rounded px-2 py-1 bg-transparent" value={newInvoice.clientId} onChange={(e) => setNewInvoice((s) => ({ ...s, clientId: e.target.value }))}><option value="">Select Client</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-            <select className="w-full border rounded px-2 py-1 bg-transparent" value={newInvoice.dealId} onChange={(e) => setNewInvoice((s) => ({ ...s, dealId: e.target.value }))}><option value="">(Optional) Deal</option>{deals.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}</select>
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Invoice #" value={newInvoice.number} onChange={(e) => setNewInvoice((s) => ({ ...s, number: e.target.value }))} />
-            <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Amount" value={newInvoice.amountDue} onChange={(e) => setNewInvoice((s) => ({ ...s, amountDue: e.target.value }))} />
-            <input type="datetime-local" className="w-full border rounded px-2 py-1 bg-transparent" value={newInvoice.dueDate} onChange={(e) => setNewInvoice((s) => ({ ...s, dueDate: e.target.value }))} />
-            <button className="px-3 py-1 border rounded" onClick={async () => { await fetchApi("/api/invoices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...newInvoice, amountDue: Number(newInvoice.amountDue), dueDate: new Date(newInvoice.dueDate).toISOString() }) }); setNewInvoice({ clientId: "", dealId: "", number: "", amountDue: "0", currency: "USD", dueDate: new Date().toISOString().slice(0, 16) }); await refresh(); }}>Create</button>
-          </div>
-        </section>
-      </div>
-
-      <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-        <h3 className="font-medium mb-2">New Engagement</h3>
-        <p className="text-sm opacity-70 mb-3">Flexible ledger for resale jobs, side businesses, commissions, and informal payouts.</p>
-        <div className="grid gap-2 md:grid-cols-4">
-          <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Title" value={newEngagement.title} onChange={(e) => setNewEngagement((s) => ({ ...s, title: e.target.value }))} />
-          <select className="w-full border rounded px-2 py-1 bg-transparent" value={newEngagement.type} onChange={(e) => setNewEngagement((s) => ({ ...s, type: e.target.value }))}>
-            <option value="resale">Resale</option>
-            <option value="commission">Commission</option>
-            <option value="client_project">Client project</option>
-            <option value="side_business">Side business</option>
-            <option value="errand">Errand</option>
-            <option value="other">Other</option>
-          </select>
-          <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Currency (required)" value={newEngagement.currency} onChange={(e) => setNewEngagement((s) => ({ ...s, currency: e.target.value.toUpperCase() }))} />
-          <button className="px-3 py-1 border rounded" onClick={async () => { await fetchApi("/api/engagements", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(newEngagement) }); setNewEngagement({ title: "", type: "resale", currency: "", description: "" }); await refresh(); }}>Create</button>
         </div>
       </section>
 
-      <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-        <h3 className="font-medium mb-2">Engagements</h3>
-        <TableFilters search={engagementSearch} onSearchChange={setEngagementSearch} selects={[{ key: "engagementsStatus", label: "Status", value: query.engagementsStatus, onChange: (value) => void setQuery({ engagementsStatus: value, engagementsPage: 1 }), options: [{ label: "All", value: "" }, { label: "Active", value: "active" }, { label: "Settled", value: "settled" }, { label: "Archived", value: "archived" }] }]} />
-        <DataTable columns={engagementColumns} data={engagements} meta={engagementsMeta} sortBy={query.engagementsSortBy} order={(query.engagementsOrder as "asc" | "desc") || "desc"} onSortChange={(sortBy, order) => void setQuery({ engagementsSortBy: sortBy, engagementsOrder: order, engagementsPage: 1 })} onPageChange={(page) => void setQuery({ engagementsPage: page })} onPageSizeChange={(pageSize) => void setQuery({ engagementsPageSize: pageSize, engagementsPage: 1 })} />
-      </section>
+      <div className="grid gap-5 xl:grid-cols-[26rem_minmax(0,1fr)]">
+        <section className="ops-panel">
+          <h3 className="text-lg font-semibold tracking-[-0.03em]">{editingId ? "Edit expense" : "Add expense"}</h3>
+          <p className="mt-1 text-sm text-[var(--color-muted)]">Manual entries post directly to Postgres transactions.</p>
+          <form className="mt-4 space-y-3" onSubmit={(event) => void submitExpense(event)}>
+            <div className="grid gap-3 sm:grid-cols-[1fr_6rem]">
+              <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+                Amount
+                <input className="px-3 py-2" inputMode="decimal" placeholder="4200" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))} />
+              </label>
+              <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+                Currency
+                <input className="px-3 py-2 uppercase" maxLength={3} value={form.currency} onChange={(event) => setForm((current) => ({ ...current, currency: event.target.value.toUpperCase() }))} />
+              </label>
+            </div>
+            <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+              Category
+              <select className="px-3 py-2" value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))}>
+                {["Food", "Transport", "Home", "Bills", "Health", "Tools", "Other", ...initialData.categoryOptions].map((item) => (
+                  <option key={item} value={item}>{item}</option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+              Merchant or counterparty
+              <input className="px-3 py-2" placeholder="Cafe, Uber, pharmacy" value={form.counterparty} onChange={(event) => setForm((current) => ({ ...current, counterparty: event.target.value }))} />
+            </label>
+            <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+              Note
+              <textarea className="min-h-20 px-3 py-2" placeholder="Optional context" value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+                Payment method
+                <select className="px-3 py-2" value={form.paymentMethod} onChange={(event) => setForm((current) => ({ ...current, paymentMethod: event.target.value }))}>
+                  {["cash", "card", "mpesa", "other", ...initialData.paymentMethodOptions].map((item) => (
+                    <option key={item} value={item}>{item}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm font-medium text-[var(--color-soft)]">
+                When
+                <input className="px-3 py-2" type="datetime-local" value={form.occurredAt} onChange={(event) => setForm((current) => ({ ...current, occurredAt: event.target.value }))} />
+              </label>
+            </div>
+            {error ? <p className="rounded-xl border border-[var(--color-danger)]/40 bg-[var(--color-danger)]/10 px-3 py-2 text-sm text-[var(--color-danger)]">{error}</p> : null}
+            <div className="flex gap-2">
+              <button type="submit" disabled={saving} className="control-button flex-1">{saving ? "Saving..." : editingId ? "Save changes" : "Add expense"}</button>
+              {editingId ? <button type="button" className="control-button" onClick={() => setEditingId(null)}>Cancel</button> : null}
+            </div>
+          </form>
 
-      {engagementDetail ? (
-        <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="font-medium">{engagementDetail.engagement.title}</h3>
-              <p className="text-sm opacity-70 capitalize">{engagementDetail.engagement.type} · {engagementDetail.engagement.status} · {engagementDetail.engagement.currency}</p>
+          <div className="mt-5 rounded-2xl border border-[var(--color-border)] bg-white/[0.03] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-sm font-semibold">Daily note ({initialData.noteDate})</h4>
+              <button type="button" className="control-button" onClick={() => void saveDailyNote()} disabled={noteSaving}>{noteSaving ? "Saving" : "Save note"}</button>
             </div>
-            <button className="px-2 py-1 border rounded text-xs" onClick={() => setEngagementDetail(null)}>Close</button>
-          </div>
-          <div className="grid gap-2 md:grid-cols-5 mt-3">
-            {[
-              ["Gross", engagementDetail.summary.grossIncome],
-              ["Expenses", engagementDetail.summary.expenses],
-              ["Your profit", engagementDetail.summary.userProfit],
-              ["Payables", engagementDetail.summary.payables],
-              ["Balance", engagementDetail.summary.remainingBalance],
-            ].map(([label, value]) => (
-              <div key={label} className="rounded border p-2">
-                <p className="text-xs uppercase opacity-60">{label}</p>
-                <p className="font-semibold">{engagementDetail.summary.currency} {value}</p>
-              </div>
-            ))}
-          </div>
-          <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr] mt-4">
-            <div>
-              <h4 className="font-medium mb-2">Ledger</h4>
-              <div className="space-y-2">
-                {engagementDetail.ledger.length ? engagementDetail.ledger.map((entry) => (
-                  <div key={entry.id} className="flex items-start justify-between gap-3 rounded border p-2 text-sm">
-                    <div>
-                      <p className="font-medium capitalize">{entry.entryType.replaceAll("_", " ")} · {entry.label}</p>
-                      <p className="text-xs opacity-60">{new Date(entry.occurredAt).toLocaleString()}</p>
-                    </div>
-                    <p className="font-semibold">{entry.currency} {entry.amount}</p>
-                  </div>
-                )) : <p className="rounded border p-3 text-sm opacity-70">No ledger entries yet.</p>}
-              </div>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <h4 className="font-medium mb-2">Add ledger entry</h4>
-                <div className="space-y-2">
-                  <select className="w-full border rounded px-2 py-1 bg-transparent" value={newLedgerEntry.entryType} onChange={(e) => setNewLedgerEntry((s) => ({ ...s, entryType: e.target.value }))}>
-                    <option value="income">Income</option>
-                    <option value="expense">Expense</option>
-                    <option value="user_cut">User cut</option>
-                    <option value="payable">Payable</option>
-                    <option value="payable_paid">Payable paid</option>
-                    <option value="receivable">Receivable</option>
-                    <option value="refund">Refund</option>
-                    <option value="adjustment">Adjustment</option>
-                  </select>
-                  <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Label" value={newLedgerEntry.label} onChange={(e) => setNewLedgerEntry((s) => ({ ...s, label: e.target.value }))} />
-                  <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Amount" value={newLedgerEntry.amount} onChange={(e) => setNewLedgerEntry((s) => ({ ...s, amount: e.target.value }))} />
-                  <input className="w-full border rounded px-2 py-1 bg-transparent" placeholder="Currency" value={newLedgerEntry.currency} onChange={(e) => setNewLedgerEntry((s) => ({ ...s, currency: e.target.value.toUpperCase() }))} />
-                  <button className="px-3 py-1 border rounded" onClick={async () => { await fetchApi(`/api/engagements/${engagementDetail.engagement.id}/ledger`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...newLedgerEntry, amount: Number(newLedgerEntry.amount) }) }); setNewLedgerEntry({ entryType: "income", label: "", amount: "", currency: engagementDetail.engagement.currency }); await openEngagement(engagementDetail.engagement.id); await refresh(); }}>Add entry</button>
-                </div>
-              </div>
-              <div>
-                <h4 className="font-medium mb-2">Participants</h4>
-                <div className="space-y-1 text-sm">
-                  {engagementDetail.participants.length ? engagementDetail.participants.map((participant) => (
-                    <p key={participant.id} className="rounded border px-2 py-1">{participant.name} · {participant.role}</p>
-                  )) : <p className="opacity-70">No participants yet.</p>}
-                </div>
-              </div>
-            </div>
+            <textarea
+              className="mt-2 min-h-24 w-full px-3 py-2"
+              value={dailyNote}
+              onChange={(event) => setDailyNote(event.target.value)}
+              placeholder="Context for today's spending"
+            />
           </div>
         </section>
-      ) : null}
 
-      <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-        <h3 className="font-medium mb-2">Clients</h3>
-        <TableFilters search={clientSearch} onSearchChange={setClientSearch} selects={[{ key: "clientsStatus", label: "Status", value: query.clientsStatus, onChange: (value) => void setQuery({ clientsStatus: value, clientsPage: 1 }), options: [{ label: "All", value: "" }, { label: "Active", value: "active" }, { label: "Inactive", value: "inactive" }] }]} />
-        <DataTable columns={clientColumns} data={clients} meta={clientsMeta} sortBy={query.clientsSortBy} order={(query.clientsOrder as "asc" | "desc") || "desc"} onSortChange={(sortBy, order) => void setQuery({ clientsSortBy: sortBy, clientsOrder: order, clientsPage: 1 })} onPageChange={(page) => void setQuery({ clientsPage: page })} onPageSizeChange={(pageSize) => void setQuery({ clientsPageSize: pageSize, clientsPage: 1 })} />
-      </section>
+        <div className="space-y-5">
+          <section className="ops-panel">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className="text-xs uppercase tracking-[0.22em] text-[var(--color-muted)]">Today by category</p>
+                <h3 className="mt-1 text-xl font-semibold tracking-[-0.04em]">Where money went today</h3>
+              </div>
+              <span className="status-chip">{initialData.todayByCategory.length} categories</span>
+            </div>
+            <div className="mt-4 space-y-3">
+              {initialData.todayByCategory.length ? initialData.todayByCategory.map((item) => (
+                <div key={item.category} className="rounded-2xl border border-[var(--color-border)] bg-white/[0.035] p-3">
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <span className="font-semibold">{item.category}</span>
+                    <span className="text-[var(--color-soft)]">{money(initialData.currency, item.total)} · {item.count}</span>
+                  </div>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
+                    <div className="h-full rounded-full bg-[var(--color-accent)]" style={{ width: `${Math.max(8, (Number(item.total) / categoryMax) * 100)}%` }} />
+                  </div>
+                </div>
+              )) : (
+                <div className="rounded-2xl border border-dashed border-[var(--color-border)] p-5 text-sm text-[var(--color-muted)]">No expenses posted today yet.</div>
+              )}
+            </div>
+          </section>
 
-      <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-        <h3 className="font-medium mb-2">Deals</h3>
-        <TableFilters search={dealSearch} onSearchChange={setDealSearch} selects={[{ key: "dealsStage", label: "Stage", value: query.dealsStage, onChange: (value) => void setQuery({ dealsStage: value, dealsPage: 1 }), options: [{ label: "All", value: "" }, { label: "Lead", value: "lead" }, { label: "Won", value: "won" }, { label: "Lost", value: "lost" }] }]} />
-        <DataTable columns={dealColumns} data={deals} meta={dealsMeta} sortBy={query.dealsSortBy} order={(query.dealsOrder as "asc" | "desc") || "desc"} onSortChange={(sortBy, order) => void setQuery({ dealsSortBy: sortBy, dealsOrder: order, dealsPage: 1 })} onPageChange={(page) => void setQuery({ dealsPage: page })} onPageSizeChange={(pageSize) => void setQuery({ dealsPageSize: pageSize, dealsPage: 1 })} />
-      </section>
-
-      <section className={isDark ? "border border-slate-800 rounded p-3" : "border border-slate-200 rounded p-3"}>
-        <h3 className="font-medium mb-2">Invoices</h3>
-        <TableFilters search={invoiceSearch} onSearchChange={setInvoiceSearch} selects={[{ key: "invoicesStatus", label: "Status", value: query.invoicesStatus, onChange: (value) => void setQuery({ invoicesStatus: value, invoicesPage: 1 }), options: [{ label: "All", value: "" }, { label: "Draft", value: "draft" }, { label: "Issued", value: "issued" }, { label: "Overdue", value: "overdue" }, { label: "Paid", value: "paid" }] }]} />
-        <DataTable columns={invoiceColumns} data={invoices} meta={invoicesMeta} sortBy={query.invoicesSortBy} order={(query.invoicesOrder as "asc" | "desc") || "desc"} onSortChange={(sortBy, order) => void setQuery({ invoicesSortBy: sortBy, invoicesOrder: order, invoicesPage: 1 })} onPageChange={(page) => void setQuery({ invoicesPage: page })} onPageSizeChange={(pageSize) => void setQuery({ invoicesPageSize: pageSize, invoicesPage: 1 })} />
-      </section>
+          <section className="ops-panel">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className="text-xs uppercase tracking-[0.22em] text-[var(--color-muted)]">Filtered transactions</p>
+                <h3 className="mt-1 text-xl font-semibold tracking-[-0.04em]">Expense list</h3>
+              </div>
+            </div>
+            <TableFilters
+              search={query.search}
+              onSearchChange={(value) => void setQuery({ search: value, page: 1 })}
+              selects={[
+                {
+                  key: "range",
+                  label: "Range",
+                  value: query.range,
+                  onChange: (value) => void setQuery({ range: value, page: 1 }),
+                  options: [
+                    { label: "Today", value: "today" },
+                    { label: "Yesterday", value: "yesterday" },
+                    { label: "This Week", value: "week" },
+                    { label: "Custom", value: "custom" },
+                  ],
+                },
+                {
+                  key: "category",
+                  label: "Category",
+                  value: query.category,
+                  onChange: (value) => void setQuery({ category: value, page: 1 }),
+                  options: [{ label: "All", value: "" }, ...initialData.categoryOptions.map((item) => ({ label: item, value: item }))],
+                },
+                {
+                  key: "paymentMethod",
+                  label: "Method",
+                  value: query.paymentMethod,
+                  onChange: (value) => void setQuery({ paymentMethod: value, page: 1 }),
+                  options: [{ label: "All", value: "" }, ...initialData.paymentMethodOptions.map((item) => ({ label: item, value: item }))],
+                },
+              ]}
+            />
+            <div className="mb-3 grid gap-2 sm:grid-cols-3">
+              <label className="text-xs">
+                Date
+                <input className="block w-full px-2 py-1" type="date" value={query.date} onChange={(event) => void setQuery({ date: event.target.value, range: "custom", page: 1 })} />
+              </label>
+              <label className="text-xs">
+                From
+                <input className="block w-full px-2 py-1" type="date" value={query.from} onChange={(event) => void setQuery({ from: event.target.value, range: "custom", page: 1 })} />
+              </label>
+              <label className="text-xs">
+                To
+                <input className="block w-full px-2 py-1" type="date" value={query.to} onChange={(event) => void setQuery({ to: event.target.value, range: "custom", page: 1 })} />
+              </label>
+            </div>
+            <DataTable
+              columns={columns}
+              data={initialData.recentTransactions}
+              meta={initialData.meta}
+              sortBy={query.sortBy}
+              order={(query.order as "asc" | "desc") || "desc"}
+              onSortChange={(sortBy, order) => void setQuery({ sortBy, order, page: 1 })}
+              onPageChange={(page) => void setQuery({ page })}
+              onPageSizeChange={(pageSize) => void setQuery({ pageSize, page: 1 })}
+            />
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

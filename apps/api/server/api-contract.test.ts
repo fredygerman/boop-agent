@@ -50,6 +50,9 @@ vi.mock("./store.js", () => {
     getMemoryGraph: vi.fn(async () => ({ nodes: [], links: [] })),
     getFinanceReport: vi.fn(async () => ({ overdueCount: 0, dueSoonCount: 0, reminderDeliveryRate: 0, reminderSent: 0, reminderFailed: 0, aging: { current: 0, days_1_30: 0, days_31_60: 0, days_61_90: 0, days_90_plus: 0 } })),
     getAgentFinanceSummary: vi.fn(async () => ({ overdueCount: 0, dueSoonCount: 0, expectedAmount: "0", expectedCurrency: "USD", pendingApprovalsCount: 0 })),
+    getSimpleFinanceOverview: vi.fn(async () => ({ currency: "USD", todayTotal: "0", weekTotal: "0", todayByCategory: [], recentTransactions: [] })),
+    getDailyExpenseNote: vi.fn(async () => ({ id: "dnote_1", userId: "user_owner", noteDate: "2026-05-10", body: "note" })),
+    getDashboardCommandCenter: vi.fn(async () => ({ finance: { currency: "USD", todayTotal: "0", weekTotal: "0" }, reminders: [], pendingApprovals: [], recentActivity: [], connectedServices: [] })),
     getEngagement: vi.fn(async () => ({ id: "engagement_1", userId: "user_1", title: "Laptop sale", currency: "TZS" })),
     getEngagementDetail: vi.fn(async () => ({ engagement: { id: "engagement_1", title: "Laptop sale" }, participants: [], ledger: [], summary: { remainingBalance: "0.00" }, audit: [] })),
     getEngagementSummary: vi.fn(async () => ({ engagementId: "engagement_1", currency: "TZS", grossIncome: "0.00", expenses: "0.00", userProfit: "0.00", payables: "0.00", payablesPaid: "0.00", receivables: "0.00", receivablesReceived: "0.00", refunds: "0.00", adjustments: "0.00", remainingBalance: "0.00", netPosition: "0.00" })),
@@ -86,6 +89,9 @@ vi.mock("./store.js", () => {
     deletePushSubscription: vi.fn(async () => {}),
     listTransactionsPage: vi.fn(async () => page),
     createTransaction: vi.fn(async () => ({ id: "txn_1", type: "income", amount: "10", currency: "USD" })),
+    updateTransaction: vi.fn(async () => ({ id: "txn_1", type: "expense", amount: "12", currency: "TZS" })),
+    ignoreTransaction: vi.fn(async () => ({ id: "txn_1", status: "ignored" })),
+    upsertDailyExpenseNote: vi.fn(async () => ({ id: "dnote_1", userId: "user_owner", noteDate: "2026-05-10", body: "saved note" })),
     createActionProposal: vi.fn(async () => ({ id: "proposal_1", status: "pending" })),
     getActionProposal: vi.fn(async () => ({ id: "proposal_1", status: "pending", actionType: "create_transaction", riskLevel: "low" })),
     listActionProposalsPage: vi.fn(async () => page),
@@ -207,6 +213,46 @@ describe("API contract envelopes", () => {
     expect(detailRes.status).toBe(200);
     expect(detailBody.ok).toBe(true);
     expect(detailBody.data.engagement.id).toBe("engagement_1");
+  });
+
+  it("returns finance simple + note envelopes and supports transaction patch/delete", async () => {
+    const financeRes = await fetch(`${baseUrl}/api/page/finance-simple?range=today&page=1&pageSize=20`);
+    const financeBody = await financeRes.json();
+    expect(financeRes.status).toBe(200);
+    expect(financeBody.ok).toBe(true);
+    expect(financeBody.data.currency).toBeTruthy();
+    expect(typeof financeBody.data.dailyNote).toBe("string");
+
+    const noteRes = await fetch(`${baseUrl}/api/finance/daily-note?date=2026-05-10`);
+    const noteBody = await noteRes.json();
+    expect(noteRes.status).toBe(200);
+    expect(noteBody.ok).toBe(true);
+    expect(noteBody.data.noteDate).toBe("2026-05-10");
+
+    const putRes = await fetch(`${baseUrl}/api/finance/daily-note`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ noteDate: "2026-05-10", body: "new note" }),
+    });
+    const putBody = await putRes.json();
+    expect(putRes.status).toBe(200);
+    expect(putBody.ok).toBe(true);
+
+    const patchRes = await fetch(`${baseUrl}/api/finance/transactions/txn_1`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ amount: 12 }),
+    });
+    const patchBody = await patchRes.json();
+    expect(patchRes.status).toBe(200);
+    expect(patchBody.ok).toBe(true);
+
+    const deleteRes = await fetch(`${baseUrl}/api/finance/transactions/txn_1`, {
+      method: "DELETE",
+    });
+    const deleteBody = await deleteRes.json();
+    expect(deleteRes.status).toBe(200);
+    expect(deleteBody.ok).toBe(true);
   });
 
   it("returns chat proposal cards in the standardized chat response", async () => {

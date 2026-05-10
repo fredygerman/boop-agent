@@ -1,12 +1,11 @@
-import { requireSession } from "@/lib/session";
+import { DashboardHandoff } from "@/components/dashboard-handoff";
 
-export default async function SettingsPage() {
-  const session = await requireSession();
+export default function SettingsPage() {
   return (
-    <section className="panel p-4">
-      <h2 className="text-lg font-semibold">Settings</h2>
-      <p className="mt-2 text-sm text-ink/75">Signed in as {session.user.email}</p>
-      <p className="mt-1 text-sm text-ink/75">This page is prepared for notification preferences and push subscription controls.</p>
-    </section>
+    <DashboardHandoff
+      title="Settings now live in the dashboard."
+      description="Runtime settings, integration controls, and module configuration are managed from the dashboard so the agent app can stay focused on chat."
+      path="/settings"
+    />
   );
 }
