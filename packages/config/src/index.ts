@@ -21,6 +21,7 @@ const EnvSchema = z.object({
   S3_BUCKET: optionalEnv(z.string().min(1, "set S3_BUCKET to your storage bucket name")),
   S3_ACCESS_KEY_ID: optionalEnv(z.string().min(1, "set S3_ACCESS_KEY_ID for storage access")),
   S3_SECRET_ACCESS_KEY: optionalEnv(z.string().min(1, "set S3_SECRET_ACCESS_KEY for storage access")),
+  HOME_ASSISTANT_TOKEN_ENCRYPTION_KEY: optionalEnv(z.string().min(16, "set HOME_ASSISTANT_TOKEN_ENCRYPTION_KEY with at least 16 characters")),
   S3_FORCE_PATH_STYLE: z
     .string()
     .optional()

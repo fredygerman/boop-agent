@@ -68,6 +68,7 @@ import type {
   HomeAssistantActionRisk,
 } from "@boop/types";
 import { callHomeAssistantService, fetchHomeAssistantStates, testHomeAssistantConnection } from "./home-assistant.js";
+import { decryptHomeAssistantToken, encryptHomeAssistantToken } from "./home-assistant-crypto.js";
 
 function id(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -2589,17 +2590,22 @@ export async function upsertHomeAssistantSettings(input: { userId: string; baseU
   const existing = await getHomeAssistantSettingsRaw(input.userId);
   if (!existing) {
     const rowId = id("ha");
+    if (!input.accessToken?.trim()) {
+      throw new Error("accessToken is required on first Home Assistant setup");
+    }
     await db.insert(homeAssistantSettings).values({
       id: rowId,
       userId: input.userId,
       baseUrl: input.baseUrl.trim(),
-      accessToken: input.accessToken?.trim() || "",
+      accessToken: encryptHomeAssistantToken(input.accessToken.trim()),
       enabled: input.enabled === false ? 0 : 1,
     });
     const rows = await db.select().from(homeAssistantSettings).where(eq(homeAssistantSettings.id, rowId)).limit(1);
     return serializeHomeAssistantSettings(rows[0]);
   }
-  const nextToken = input.accessToken === undefined ? existing.accessToken : input.accessToken.trim();
+  const nextToken = input.accessToken === undefined
+    ? existing.accessToken
+    : (input.accessToken.trim() ? encryptHomeAssistantToken(input.accessToken.trim()) : existing.accessToken);
   await db.update(homeAssistantSettings).set({
     baseUrl: input.baseUrl.trim(),
     accessToken: nextToken,
@@ -2615,9 +2621,10 @@ export async function testAndPersistHomeAssistantConnection(userId: string): Pro
   if (!settings || !settings.baseUrl || !settings.accessToken) {
     throw new Error("Home Assistant is not configured yet");
   }
+  const token = decryptHomeAssistantToken(settings.accessToken);
   const checkedAt = new Date();
   try {
-    const result = await testHomeAssistantConnection({ baseUrl: settings.baseUrl, token: settings.accessToken });
+    const result = await testHomeAssistantConnection({ baseUrl: settings.baseUrl, token });
     await db.update(homeAssistantSettings).set({
       lastCheckAt: checkedAt,
       lastCheckOk: 1,
@@ -2652,7 +2659,8 @@ export async function getHomeAssistantOverview(input: {
   if (!settings || !settings.enabled || !settings.baseUrl || !settings.accessToken) {
     throw new Error("Home Assistant is not configured or enabled");
   }
-  const states = await fetchHomeAssistantStates({ baseUrl: settings.baseUrl, token: settings.accessToken });
+  const token = decryptHomeAssistantToken(settings.accessToken);
+  const states = await fetchHomeAssistantStates({ baseUrl: settings.baseUrl, token });
   const entities = normalizeHomeAssistantEntities(states);
   const scenes = entities.filter((item) => item.domain === "scene").map<HomeAssistantSceneDTO>((item) => ({
     entityId: item.entityId,
@@ -2705,13 +2713,14 @@ export async function executeHomeAssistantService(input: {
   if (!settings || !settings.enabled || !settings.baseUrl || !settings.accessToken) {
     throw new Error("Home Assistant is not configured or enabled");
   }
+  const token = decryptHomeAssistantToken(settings.accessToken);
   const payload = {
     ...(input.data ?? {}),
     ...(input.entityId ? { entity_id: input.entityId } : {}),
   };
   return callHomeAssistantService({
     baseUrl: settings.baseUrl,
-    token: settings.accessToken,
+    token,
     domain: input.domain,
     service: input.service,
     data: payload,
