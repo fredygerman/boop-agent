@@ -19,6 +19,13 @@ type TrustedAction = {
   lastUsedAt?: string | null;
 };
 
+function scopeChip(scope: Record<string, unknown>) {
+  const domain = typeof scope.domain === "string" ? scope.domain : null;
+  const service = typeof scope.service === "string" ? scope.service : null;
+  const entityId = typeof scope.entityId === "string" ? scope.entityId : null;
+  return { domain, service, entityId };
+}
+
 function formatDateTime(value?: string | null) {
   if (!value) return "-";
   return new Intl.DateTimeFormat(undefined, {
@@ -60,7 +67,22 @@ export function TrustedActionsPage({ initialData, initialFilters }: {
     },
     { header: "Category", cell: ({ row }) => row.original.category || "-" },
     { header: "Resource", cell: ({ row }) => row.original.resourceType || "-" },
-    { header: "Scope", cell: ({ row }) => <code className="text-xs">{JSON.stringify(row.original.scope)}</code> },
+    {
+      header: "Scope",
+      cell: ({ row }) => {
+        const chip = scopeChip(row.original.scope);
+        return (
+          <div className="space-y-1">
+            <div className="flex flex-wrap gap-1">
+              {chip.domain ? <span className="rounded-full border bg-[#eef5ff] px-2 py-0.5 text-[10px] uppercase tracking-wide text-[#35588a]">{chip.domain}</span> : null}
+              {chip.service ? <span className="rounded-full border bg-[#f0f8ef] px-2 py-0.5 text-[10px] uppercase tracking-wide text-[#2f6a3f]">{chip.service}</span> : null}
+              {chip.entityId ? <span className="rounded-full border bg-[#f8f0ea] px-2 py-0.5 text-[10px] text-[#7b5131]">{chip.entityId}</span> : null}
+            </div>
+            <code className="text-xs text-[var(--color-muted)]">{JSON.stringify(row.original.scope)}</code>
+          </div>
+        );
+      },
+    },
     { header: "Created", cell: ({ row }) => formatDateTime(row.original.createdAt) },
     { header: "Last used", cell: ({ row }) => formatDateTime(row.original.lastUsedAt) },
     {
@@ -115,6 +137,11 @@ export function TrustedActionsPage({ initialData, initialFilters }: {
           onPageChange={(trustedPage) => void setQuery({ trustedPage })}
           onPageSizeChange={(trustedPageSize) => void setQuery({ trustedPageSize, trustedPage: 1 })}
         />
+        {initialData.data.length === 0 ? (
+          <div className="mt-3 rounded-xl border border-dashed border-[var(--color-border)] bg-white/[0.02] p-3 text-xs text-[var(--color-muted)]">
+            No trusted actions found for current filters. Approve an action with “Always allow” in chat to create one.
+          </div>
+        ) : null}
         {error ? <p className="text-xs text-red-500">{error}</p> : null}
       </section>
     </div>

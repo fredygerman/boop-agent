@@ -56,6 +56,14 @@ function formatDateTime(value?: string | null) {
   }).format(new Date(value));
 }
 
+function domainBadgeClass(domain: string) {
+  if (domain === "lock" || domain === "alarm_control_panel") return "bg-[#f7e2dc] text-[#8c3b2d] border-[#e5b6aa]";
+  if (domain === "climate") return "bg-[#e3ecff] text-[#2f4f8c] border-[#b6caf5]";
+  if (domain === "media_player") return "bg-[#e9e4ff] text-[#4f3a8d] border-[#cfc1ff]";
+  if (domain === "cover") return "bg-[#f3ead8] text-[#7a5525] border-[#e2cfa4]";
+  return "bg-[#e7efe7] text-[#2f5d39] border-[#b7d3bc]";
+}
+
 export function HomeAssistantPage({ initialData, initialFilters, initialError }: { initialData: OverviewPayload; initialFilters: HomeAssistantSearchParams; initialError?: string | null }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(initialError ?? null);
@@ -95,14 +103,19 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
     {
       header: "Action",
       cell: ({ row }) => (
-        <button
-          type="button"
-          className="px-2 py-1 border rounded text-xs"
-          disabled={running === row.original.entityId}
-          onClick={() => void toggleEntity(row.original)}
-        >
-          {running === row.original.entityId ? "Running" : defaultActionLabel(row.original)}
-        </button>
+        <div className="flex flex-wrap gap-1">
+          {servicesForEntity(row.original).map((service) => (
+            <button
+              key={service}
+              type="button"
+              className="px-2 py-1 border rounded text-xs"
+              disabled={running === `${row.original.entityId}:${service}` || !row.original.available}
+              onClick={() => void runEntityService(row.original, service)}
+            >
+              {running === `${row.original.entityId}:${service}` ? "Running" : labelForService(service)}
+            </button>
+          ))}
+        </div>
       ),
     },
   ], [running]);
@@ -129,25 +142,27 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
     },
   ], []);
 
-  function defaultActionLabel(entity: Entity) {
-    if (["light", "switch", "input_boolean"].includes(entity.domain)) {
-      return entity.state === "on" ? "Turn off" : "Turn on";
-    }
-    if (entity.domain === "lock") {
-      return entity.state === "locked" ? "Unlock" : "Lock";
-    }
-    return "Run action";
+  function labelForService(service: string) {
+    return service.replaceAll("_", " ");
   }
 
-  function defaultServiceForEntity(entity: Entity) {
+  function servicesForEntity(entity: Entity): string[] {
     if (["light", "switch", "input_boolean"].includes(entity.domain)) {
-      return entity.state === "on" ? "turn_off" : "turn_on";
+      return ["turn_on", "turn_off"];
     }
     if (entity.domain === "lock") {
-      return entity.state === "locked" ? "unlock" : "lock";
+      return ["lock", "unlock"];
     }
-    if (entity.domain === "scene") return "turn_on";
-    return "turn_on";
+    if (entity.domain === "cover") {
+      return ["open_cover", "close_cover", "stop_cover"];
+    }
+    if (entity.domain === "climate") {
+      return ["turn_on", "turn_off", "set_hvac_mode"];
+    }
+    if (entity.domain === "media_player") {
+      return ["turn_on", "turn_off", "media_play_pause"];
+    }
+    return ["turn_on"];
   }
 
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
@@ -186,25 +201,29 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
     }
   }
 
-  async function toggleEntity(entity: Entity) {
-    setRunning(entity.entityId);
+  async function runEntityService(entity: Entity, service: string) {
+    setRunning(`${entity.entityId}:${service}`);
     setError(null);
     try {
+      const extraData = service === "set_hvac_mode"
+        ? { hvac_mode: entity.state === "off" ? "cool" : "off" }
+        : undefined;
       const result = await fetchApi<{ executed: boolean; proposalId?: string }>("/api/home-assistant/actions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           domain: entity.domain,
-          service: defaultServiceForEntity(entity),
+          service,
           entityId: entity.entityId,
+          data: extraData,
         }),
       });
       if (!result.executed && result.proposalId) {
-        setError("Action requires confirmation. Check chat proposal cards to approve it.");
+        setError("Action queued for approval. Open chat to approve the Home Assistant proposal card.");
       }
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Action failed");
+      setError(err instanceof Error ? err.message : "Action failed. Verify Home Assistant connection and entity permissions.");
     } finally {
       setRunning(null);
     }
@@ -217,11 +236,11 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
         method: "POST",
       });
       if (!result.executed && result.proposalId) {
-        setError("Scene activation requires confirmation. Check chat proposal cards to approve it.");
+        setError("Scene activation queued for approval. Open chat to approve the proposal card.");
       }
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not activate scene");
+      setError(err instanceof Error ? err.message : "Could not activate scene. Verify scene id and Home Assistant availability.");
     }
   }
 
@@ -259,7 +278,13 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
             </div>
             <p className="text-xs text-[var(--color-muted)]">Last check: {formatDateTime(initialData.settings.lastCheckAt)} · {initialData.settings.lastCheckOk === null ? "No result" : initialData.settings.lastCheckOk ? "OK" : "Failed"}</p>
             {initialData.settings.lastCheckMessage ? <p className="text-xs text-[var(--color-muted)]">{initialData.settings.lastCheckMessage}</p> : null}
-            {error ? <p className="text-xs text-red-500">{error}</p> : null}
+            {error ? (
+              <div className="rounded-xl border border-[#e2b9b9] bg-[#fff3f2] p-3 text-xs text-[#8a3e3e]">
+                <p className="font-semibold">Operator guidance</p>
+                <p className="mt-1">{error}</p>
+                <p className="mt-1">Check base URL reachability, token permissions, and that Home Assistant is online.</p>
+              </div>
+            ) : null}
           </form>
         </section>
 
@@ -270,10 +295,28 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
             onSearchChange={(value) => void setQuery({ search: value, page: 1 })}
             selects={[
               { key: "room", label: "Room", value: query.room, options: roomOptions, onChange: (value) => void setQuery({ room: value, page: 1 }) },
-              { key: "domain", label: "Domain", value: query.domain, options: [{ label: "All", value: "" }, { label: "Light", value: "light" }, { label: "Switch", value: "switch" }, { label: "Lock", value: "lock" }, { label: "Climate", value: "climate" }, { label: "Scene", value: "scene" }], onChange: (value) => void setQuery({ domain: value, page: 1 }) },
+              { key: "domain", label: "Domain", value: query.domain, options: [{ label: "All", value: "" }, { label: "Light", value: "light" }, { label: "Switch", value: "switch" }, { label: "Lock", value: "lock" }, { label: "Climate", value: "climate" }, { label: "Media", value: "media_player" }, { label: "Cover", value: "cover" }, { label: "Scene", value: "scene" }], onChange: (value) => void setQuery({ domain: value, page: 1 }) },
               { key: "state", label: "State", value: query.state, options: [{ label: "All", value: "" }, { label: "On", value: "on" }, { label: "Off", value: "off" }, { label: "Unavailable", value: "unavailable" }], onChange: (value) => void setQuery({ state: value, page: 1 }) },
             ]}
           />
+          <div className="mb-3 flex flex-wrap gap-2 text-xs">
+            {["light", "switch", "lock", "climate", "media_player", "cover"].map((domain) => (
+              <button
+                key={domain}
+                type="button"
+                className={`rounded-full border px-2 py-1 ${domainBadgeClass(domain)}`}
+                onClick={() => void setQuery({ domain, page: 1 })}
+              >
+                {domain.replaceAll("_", " ")}
+              </button>
+            ))}
+            <button type="button" className="rounded-full border px-2 py-1" onClick={() => void setQuery({ domain: "", page: 1 })}>clear</button>
+          </div>
+          {initialData.entities.data.length === 0 ? (
+            <div className="mb-3 rounded-xl border border-dashed border-[var(--color-border)] bg-white/[0.02] p-3 text-xs text-[var(--color-muted)]">
+              No entities match current filters. Clear domain/room/state filters or verify entities are exposed in Home Assistant.
+            </div>
+          ) : null}
           <DataTable
             columns={entityColumns}
             data={initialData.entities.data}
@@ -286,6 +329,11 @@ export function HomeAssistantPage({ initialData, initialFilters, initialError }:
 
       <section className="ops-panel">
         <h3 className="text-lg font-semibold tracking-[-0.03em]">Scenes</h3>
+        {initialData.scenes.data.length === 0 ? (
+          <div className="mb-3 rounded-xl border border-dashed border-[var(--color-border)] bg-white/[0.02] p-3 text-xs text-[var(--color-muted)]">
+            No scenes discovered. Create scenes in Home Assistant and refresh this page.
+          </div>
+        ) : null}
         <DataTable
           columns={sceneColumns}
           data={initialData.scenes.data}
