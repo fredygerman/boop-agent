@@ -272,35 +272,6 @@ export interface PushSubscriptionDTO {
 
 export type AgentCategory = "finance" | "clients" | "tasks" | "servers" | "reminders" | "approvals";
 
-export type AgentIntent =
-  | "add_income"
-  | "add_expense"
-  | "record_client_payment"
-  | "check_overdue_invoices"
-  | "schedule_payment_reminder"
-  | "create_approval_request"
-  | "create_engagement"
-  | "add_engagement_entry"
-  | "update_engagement_entry"
-  | "mark_engagement_paid"
-  | "summarize_engagement"
-  | "close_engagement"
-  | "add_client_note"
-  | "create_deal"
-  | "follow_up_client"
-  | "create_task"
-  | "plan_day"
-  | "check_server_health"
-  | "investigate_error"
-  | "create_reminder"
-  | "review_approvals";
-
-export interface QuickActionContext {
-  category?: AgentCategory;
-  intent?: AgentIntent | string;
-  source?: "chat" | "quick_action";
-}
-
 export interface FinanceSummaryDTO {
   overdueCount: number;
   dueSoonCount: number;

@@ -74,7 +74,7 @@ describe("ChatUI golden flow", () => {
     await screen.findByText("Draft ready for your approval.");
     await screen.findByText("Create reminder");
 
-    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await user.click(screen.getByRole("button", { name: "Approve once" }));
 
     await waitFor(() => {
       expect(screen.getByText("executed")).toBeTruthy();

@@ -352,7 +352,6 @@ export function ChatUI({
         body: JSON.stringify({
           conversationId: initialConversationId,
           content,
-          source: "chat",
         }),
       });
       payload = await res.json();

@@ -1112,7 +1112,7 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
   app.post("/api/agent/chat", async (req, res) => {
     const identity = requireInternal(req, res);
     if (!identity) return;
-    const { conversationId, content, category, intent, source } = req.body ?? {};
+    const { conversationId, content } = req.body ?? {};
     if (!conversationId || !content) {
       res.status(400).json(err("VALIDATION_ERROR", "conversationId and content required"));
       return;
@@ -1121,9 +1121,6 @@ export async function createApp(options?: { skipBootChecks?: boolean }) {
       conversationId,
       content,
       quickAction: {
-        category: category ? String(category) : undefined,
-        intent: intent ? String(intent) : undefined,
-        source: source === "quick_action" ? "quick_action" : "chat",
         userId: identity.userId,
       },
     });
